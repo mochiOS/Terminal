@@ -3,9 +3,11 @@ use crate::{
     settings::{self, Profile, Settings},
     workspace::Workspace,
 };
+use appcore::localization::Language;
 use appcore::prelude::*;
 use appcore::window::{TitleBar, drag_region};
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
@@ -69,17 +71,24 @@ impl Field {
 }
 struct Choice {
     value: State<String>,
-    options: Vec<String>,
+    options: &'static [(&'static str, &'static str)],
+    language: Language,
     cached: RefCell<Option<(String, Rc<Picker>)>>,
 }
 impl Choice {
-    fn new(value: &str, options: &[&str]) -> Rc<Self> {
+    fn new(value: &str, options: &'static [(&'static str, &'static str)], language: Language) -> Rc<Self> {
         Rc::new(Self {
             value: State::new(value.into()),
-            options: options.iter().map(|s| s.to_string()).collect(),
+            options,
+            language,
             cached: RefCell::new(None),
         })
     }
+    fn display_value<'a>(&self, value: &'a str) -> &'a str {
+        self.options.iter().find(|(key, _)| *key == value)
+            .map_or(value, |(key, japanese)| self.language.text(key, japanese))
+    }
+
     fn picker(&self) -> Rc<Picker> {
         let value = self.value.get();
         if let Some((old, picker)) = self.cached.borrow().as_ref() {
@@ -87,11 +96,10 @@ impl Choice {
                 return picker.clone();
             }
         }
-        let mut picker = Picker::new(&value);
-        for option in &self.options {
+        let mut picker = Picker::new(self.display_value(&value));
+        for &(key, japanese) in self.options {
             let state = self.value.clone();
-            let option = option.clone();
-            picker = picker.option(option.clone(), move || state.set(option.clone()));
+            picker = picker.option(self.language.text(key, japanese), move || state.set(key.to_owned()));
         }
         let picker = Rc::new(picker);
         self.cached.replace(Some((value, picker.clone())));
@@ -111,6 +119,7 @@ impl View for ChoiceView {
     }
 }
 struct Editor {
+    language: Language,
     draft: RefCell<Settings>,
     selected: Cell<usize>,
     name: Field,
@@ -130,20 +139,21 @@ struct Editor {
     profile_picker: RefCell<Option<(Vec<String>, usize, Rc<Picker>)>>,
 }
 impl Editor {
-    fn new(settings: Settings) -> Self {
+    fn new(settings: Settings, language: Language) -> Self {
         let editor = Self {
+            language,
             font: State::new(settings.font_size),
-            history: Field::new("Lines"),
-            palette: Choice::new(&settings.palette, &["System", "Light", "Dark"]),
-            cursor: Choice::new(&settings.cursor, &["Bar", "Block", "Underline"]),
+            history: Field::new(language.text("Lines", "行数")),
+            palette: Choice::new(&settings.palette, &[("System", "システム設定"), ("Light", "ライト"), ("Dark", "ダーク")], language),
+            cursor: Choice::new(&settings.cursor, &[("Bar", "縦線"), ("Block", "ブロック"), ("Underline", "下線")], language),
             copy: State::new(settings.copy_on_select),
             confirm: State::new(settings.confirm_close),
             draft: RefCell::new(settings),
             selected: Cell::new(0),
-            name: Field::new("Profile name"),
-            program: Field::new("Absolute executable path"),
-            args: Field::new("Arguments (quotes supported)"),
-            directory: Field::new("Inherit current directory"),
+            name: Field::new(language.text("Profile name", "プロファイル名")),
+            program: Field::new(language.text("Absolute executable path", "実行ファイルの絶対パス")),
+            args: Field::new(language.text("Arguments (quotes supported)", "引数（引用符を使用できます）")),
+            directory: Field::new(language.text("Inherit current directory", "現在のディレクトリを引き継ぐ")),
             font_interaction: SliderInteractionState::new(),
             copy_interaction: SwitchInteractionState::new(),
             confirm_interaction: SwitchInteractionState::new(),
@@ -188,7 +198,7 @@ impl Editor {
             .state
             .value()
             .parse()
-            .map_err(|_| "Enter a whole-number scrollback limit.")?;
+            .map_err(|_| self.language.text("Enter a whole-number scrollback limit.", "履歴の上限は整数で入力してください。"))?;
         s.palette = self.palette.value.get();
         s.cursor = self.cursor.value.get();
         s.copy_on_select = self.copy.get();
@@ -197,7 +207,15 @@ impl Editor {
         Ok(s)
     }
 }
+struct PaletteEntry {
+    action: Action,
+    english: Cow<'static, str>,
+    japanese: Cow<'static, str>,
+    shortcut: &'static str,
+}
+
 pub(crate) struct Core {
+    language: Language,
     #[cfg(target_os = "mochios")]
     pub consent: RefCell<crate::consent::Presenter>,
     pub workspace: RefCell<Workspace>,
@@ -233,8 +251,13 @@ pub(crate) struct Core {
 }
 impl Core {
     pub fn new() -> Rc<Self> {
+        Self::with_language(Language::current())
+    }
+
+    fn with_language(language: Language) -> Rc<Self> {
         let (settings, warning) = Settings::load();
         Rc::new(Self {
+            language,
             #[cfg(target_os = "mochios")]
             consent: RefCell::new(crate::consent::Presenter::new()),
             workspace: RefCell::new(Workspace::new(settings)),
@@ -252,12 +275,12 @@ impl Core {
             content_bounds: Cell::new(None),
             panel: Cell::new(Panel::None),
             find_visible: Cell::new(false),
-            find: Field::new("Find in scrollback"),
-            palette_query: Field::new("Search commands or profiles"),
+            find: Field::new(language.text("Find in scrollback", "履歴を検索")),
+            palette_query: Field::new(language.text("Search commands or profiles", "コマンドやプロファイルを検索")),
             palette_scroll: ScrollState::new(),
             palette_index: Cell::new(0),
             palette_last_query: RefCell::new(String::new()),
-            rename: Field::new("Tab name (empty restores process title)"),
+            rename: Field::new(language.text("Tab name (empty restores process title)", "タブ名（空欄にすると元のタイトルに戻ります）")),
             editor: RefCell::new(None),
             notice: RefCell::new(warning.unwrap_or_default()),
             pending_paste: RefCell::new(None),
@@ -269,6 +292,10 @@ impl Core {
             next_context: Cell::new(0x5445_0000),
         })
     }
+    pub(crate) fn display_title(&self) -> &'static str {
+        self.language.text("Terminal", "ターミナル")
+    }
+
     fn interaction(&self, a: Action, place: u8) -> ButtonInteractionState {
         self.buttons
             .borrow_mut()
@@ -475,7 +502,7 @@ impl Core {
                 Action::Settings => {
                     self.notice.borrow_mut().clear();
                     let s = self.workspace.borrow().settings.borrow().clone();
-                    self.editor.replace(Some(Editor::new(s)));
+                    self.editor.replace(Some(Editor::new(s, self.language)));
                     self.panel.set(Panel::Settings);
                 }
                 Action::SaveSettings => {
@@ -606,77 +633,47 @@ impl Core {
             self.palette_index.set(0);
             self.palette_scroll.reset();
         }
-        self.commands()
+        self.command_entries()
             .into_iter()
-            .filter(|(_, label, _)| label.to_lowercase().contains(&query))
+            .filter_map(|entry| {
+                let label = self.language.text(&entry.english, &entry.japanese);
+                (label.to_lowercase().contains(&query) || entry.english.to_lowercase().contains(&query))
+                    .then(|| (entry.action, label.to_owned(), entry.shortcut.to_owned()))
+            })
             .collect()
     }
-    fn commands(&self) -> Vec<(Action, String, String)> {
-        let mut commands = vec![
-            (
-                Action::New(self.workspace.borrow().settings.borrow().default_profile),
-                "New tab".into(),
-                "Ctrl+Shift+T".into(),
-            ),
-            (Action::CloseTab, "Close tab".into(), "Ctrl+Shift+W".into()),
-            (Action::NextTab(1), "Next tab".into(), "Ctrl+Tab".into()),
-            (
-                Action::NextTab(-1),
-                "Previous tab".into(),
-                "Ctrl+Shift+Tab".into(),
-            ),
-            (
-                Action::Find,
-                "Find in scrollback".into(),
-                "Ctrl+Shift+F".into(),
-            ),
-            (Action::Copy, "Copy selection".into(), "Ctrl+Shift+C".into()),
-            (Action::Paste, "Paste".into(), "Ctrl+Shift+V".into()),
-            (
-                Action::SelectAll,
-                "Select visible output".into(),
-                "Ctrl+Shift+A".into(),
-            ),
-            (
-                Action::Clear,
-                "Clear screen and scrollback".into(),
-                "Ctrl+Shift+K".into(),
-            ),
-            (
-                Action::Zoom(1),
-                "Increase text size".into(),
-                "Ctrl++".into(),
-            ),
-            (
-                Action::Zoom(-1),
-                "Decrease text size".into(),
-                "Ctrl+-".into(),
-            ),
-            (Action::Zoom(0), "Reset text size".into(), "Ctrl+0".into()),
-            (Action::Rename, "Rename tab".into(), String::new()),
-            (
-                Action::Settings,
-                "Settings and profiles".into(),
-                "Ctrl+,".into(),
-            ),
-        ];
-        for (index, profile) in self
-            .workspace
-            .borrow()
-            .settings
-            .borrow()
-            .profiles
-            .iter()
-            .enumerate()
-        {
-            commands.push((
-                Action::New(index),
-                format!("New tab: {}", profile.name),
-                String::new(),
-            ));
+
+    fn command_entries(&self) -> Vec<PaletteEntry> {
+        let default_profile = self.workspace.borrow().settings.borrow().default_profile;
+        let mut commands: Vec<_> = [
+            (Action::New(default_profile), "New tab", "新しいタブ", "Ctrl+Shift+T"),
+            (Action::CloseTab, "Close tab", "タブを閉じる", "Ctrl+Shift+W"),
+            (Action::NextTab(1), "Next tab", "次のタブ", "Ctrl+Tab"),
+            (Action::NextTab(-1), "Previous tab", "前のタブ", "Ctrl+Shift+Tab"),
+            (Action::Find, "Find in scrollback", "履歴を検索", "Ctrl+Shift+F"),
+            (Action::Copy, "Copy selection", "選択範囲をコピー", "Ctrl+Shift+C"),
+            (Action::Paste, "Paste", "貼り付け", "Ctrl+Shift+V"),
+            (Action::SelectAll, "Select visible output", "表示中の出力を選択", "Ctrl+Shift+A"),
+            (Action::Clear, "Clear screen and scrollback", "画面と履歴を消去", "Ctrl+Shift+K"),
+            (Action::Zoom(1), "Increase text size", "文字を大きくする", "Ctrl++"),
+            (Action::Zoom(-1), "Decrease text size", "文字を小さくする", "Ctrl+-"),
+            (Action::Zoom(0), "Reset text size", "文字サイズを元に戻す", "Ctrl+0"),
+            (Action::Rename, "Rename tab", "タブ名を変更", ""),
+            (Action::Settings, "Settings and profiles", "設定とプロファイル", "Ctrl+,"),
+        ].into_iter().map(|(action, english, japanese, shortcut)| PaletteEntry {
+            action, english: english.into(), japanese: japanese.into(), shortcut,
+        }).collect();
+        for (index, profile) in self.workspace.borrow().settings.borrow().profiles.iter().enumerate() {
+            commands.push(PaletteEntry {
+                action: Action::New(index),
+                english: format!("New tab: {}", profile.name).into(),
+                japanese: format!("新しいタブ：{}", profile.name).into(),
+                shortcut: "",
+            });
         }
         commands
     }
+
     /// Uses standard ViewKit tabs and actions beside protected system controls.
     pub(crate) fn titlebar(self: &Rc<Self>) -> TitleBar {
         TitleBar::new()
@@ -725,7 +722,7 @@ impl Core {
             .item_width(width)
             .document_style()
             .enabled(self.panel.get() == Panel::None)
-            .accessibility_label("Terminal tabs");
+            .accessibility_label(self.language.text("Terminal tabs", "ターミナルのタブ"));
         for tab in &w.tabs {
             let title = tab.name.clone().unwrap_or_else(|| {
                 let mut leaves = vec![];
@@ -736,7 +733,7 @@ impl Core {
                     .iter()
                     .find(|p| p.id == tab.active)
                     .map(|p| p.session.borrow().title())
-                    .unwrap_or_else(|| "Terminal".into())
+                    .unwrap_or_else(|| self.display_title().into())
             });
             let pending = self.pending.clone();
             let id = tab.id;
@@ -766,7 +763,7 @@ impl Core {
             .child(
                 self.icon(
                     SymbolName::Plus,
-                    "New tab (Ctrl+Shift+T)",
+                    self.language.text("New tab (Ctrl+Shift+T)", "新しいタブ（Ctrl+Shift+T）"),
                     Action::New(default),
                 )
                 .enabled(self.panel.get() == Panel::None)
@@ -776,7 +773,7 @@ impl Core {
             .child(
                 self.icon(
                     SymbolName::ChevronDown,
-                    "Profiles and terminal actions",
+                    self.language.text("Profiles and terminal actions", "プロファイルとターミナルの操作"),
                     Action::Dropdown,
                 )
                 .enabled(self.panel.get() == Panel::None)
@@ -793,7 +790,10 @@ impl Core {
             actions.push(Action::New(index));
             items.push(ContextMenuItem {
                 command_id: actions.len() as u32,
-                label: format!("New {} tab", profile.name),
+                label: match self.language {
+                    Language::English => format!("New {} tab", profile.name),
+                    Language::Japanese => format!("新しいタブ：{}", profile.name),
+                },
                 enabled: true,
                 checked: false,
                 destructive: false,
@@ -809,10 +809,10 @@ impl Core {
             separator: true,
         });
         for (action, label) in [
-            (Action::Find, "Find…"),
-            (Action::Commands, "Command palette…"),
-            (Action::Settings, "Settings…"),
-            (Action::CloseTab, "Close tab"),
+            (Action::Find, self.language.text("Find…", "検索…")),
+            (Action::Commands, self.language.text("Command palette…", "コマンドパレット…")),
+            (Action::Settings, self.language.text("Settings…", "設定…")),
+            (Action::CloseTab, self.language.text("Close tab", "タブを閉じる")),
         ] {
             let enabled =
                 !w.tabs.is_empty() || matches!(action, Action::Commands | Action::Settings);
@@ -850,16 +850,16 @@ impl Core {
                 HStack::new()
                     .alignment(StackAlignment::Center)
                     .gap(StackGap::Small)
-                    .child(self.button("Previous", Action::Search(true)))
-                    .child(self.button("Next", Action::Search(false)))
+                    .child(self.button(self.language.text("Previous", "前へ"), Action::Search(true)))
+                    .child(self.button(self.language.text("Next", "次へ"), Action::Search(false)))
                     .child(Spacer::new())
-                    .child(self.button("Close Find", Action::Find)),
+                    .child(self.button(self.language.text("Close Find", "検索を閉じる"), Action::Find)),
             )
     }
     fn settings_page(&self) -> Box<dyn View> {
         let slot = self.editor.borrow();
         let Some(e) = slot.as_ref() else {
-            return Box::new(Text::body("Settings are not available."));
+            return Box::new(Text::body(self.language.text("Settings are not available.", "設定を開けません。")));
         };
         let names: Vec<_> = e
             .draft
@@ -890,32 +890,32 @@ impl Core {
             picker
         });
         let mut rows=VStack::new().alignment(StackAlignment::Stretch).gap(StackGap::Large)
-            .child(Text::styled("Settings",TextRole::TitleSmall))
-            .child(Text::caption("Save to apply appearance changes. Shell profiles and scrollback apply to new sessions."))
-            .child(SettingsSection::new("Appearance").grouped()
-                .row(SettingsRow::new("Text size",Slider::with_interaction(e.font.binding(),e.font_interaction.clone()).range(10.0..=32.0).step(1.0)).compact())
-                .row(SettingsRow::new("Color scheme",ChoiceView(e.palette.clone())).compact())
-                .row(SettingsRow::new("Cursor",ChoiceView(e.cursor.clone())).compact())
-                .row(SettingsRow::new("Scrollback lines",e.history.view.clone()).compact())
-                .row(SettingsRow::new("Copy on selection",Switch::with_interaction(e.copy.binding(),e.copy_interaction.clone())).compact())
-                .row(SettingsRow::new("Confirm closing running sessions",Switch::with_interaction(e.confirm.binding(),e.confirm_interaction.clone())).compact()))
-            .child(SettingsSection::new("Profiles").grouped()
-                .row(SettingsRow::new("Edit profile",picker).compact())
-                .row(SettingsRow::new("Name",e.name.view.clone().layout().width(Theme::current().layout.form_width * 0.6)).compact())
-                .row(SettingsRow::new("Executable",e.program.view.clone().layout().width(Theme::current().layout.form_width * 0.6)).compact())
-                .row(SettingsRow::new("Arguments",e.args.view.clone().layout().width(Theme::current().layout.form_width * 0.6)).description("Quotes group arguments. No shell expansion is performed.").compact()));
+            .child(Text::styled(self.language.text("Settings", "設定"),TextRole::TitleSmall))
+            .child(Text::caption(self.language.text("Save to apply appearance changes. Shell profiles and scrollback apply to new sessions.", "外観の変更は保存後に反映されます。プロファイルと履歴の設定は新しいセッションに適用されます。")))
+            .child(SettingsSection::new(self.language.text("Appearance", "外観")).grouped()
+                .row(SettingsRow::new(self.language.text("Text size", "文字サイズ"),Slider::with_interaction(e.font.binding(),e.font_interaction.clone()).range(10.0..=32.0).step(1.0)).compact())
+                .row(SettingsRow::new(self.language.text("Color scheme", "配色"),ChoiceView(e.palette.clone())).compact())
+                .row(SettingsRow::new(self.language.text("Cursor", "カーソル"),ChoiceView(e.cursor.clone())).compact())
+                .row(SettingsRow::new(self.language.text("Scrollback lines", "履歴に残す行数"),e.history.view.clone()).compact())
+                .row(SettingsRow::new(self.language.text("Copy on selection", "選択時にコピー"),Switch::with_interaction(e.copy.binding(),e.copy_interaction.clone())).compact())
+                .row(SettingsRow::new(self.language.text("Confirm closing running sessions", "実行中のセッションを閉じる前に確認する"),Switch::with_interaction(e.confirm.binding(),e.confirm_interaction.clone())).compact()))
+            .child(SettingsSection::new(self.language.text("Profiles", "プロファイル")).grouped()
+                .row(SettingsRow::new(self.language.text("Edit profile", "プロファイルを編集"),picker).compact())
+                .row(SettingsRow::new(self.language.text("Name", "名前"),e.name.view.clone().layout().width(Theme::current().layout.form_width * 0.6)).compact())
+                .row(SettingsRow::new(self.language.text("Executable", "実行ファイル"),e.program.view.clone().layout().width(Theme::current().layout.form_width * 0.6)).compact())
+                .row(SettingsRow::new(self.language.text("Arguments", "引数"),e.args.view.clone().layout().width(Theme::current().layout.form_width * 0.6)).description(self.language.text("Quotes group arguments. No shell expansion is performed.", "引用符で引数をまとめます。シェルによる展開は行われません。")).compact()));
         #[cfg(target_os = "linux")]
         {
             rows = rows.child(
                 SettingsRow::new(
-                    "Starting directory",
+                    self.language.text("Starting directory", "開始ディレクトリ"),
                     e.directory
                         .view
                         .clone()
                         .layout()
                         .width(Theme::current().layout.form_width * 0.6),
                 )
-                .description("Leave empty to inherit.")
+                .description(self.language.text("Leave empty to inherit.", "空欄にすると現在のディレクトリを引き継ぎます。"))
                 .compact(),
             );
         }
@@ -926,15 +926,16 @@ impl Core {
             .child(
                 HStack::new()
                     .gap(StackGap::Small)
-                    .child(self.button("Add Profile", Action::AddProfile))
-                    .child(self.button("Set as Default", Action::DefaultProfile))
+                    .child(self.button(self.language.text("Add Profile", "プロファイルを追加"), Action::AddProfile))
+                    .child(self.button(self.language.text("Set as Default", "既定にする"), Action::DefaultProfile))
                     .child(
-                        self.button("Remove Profile", Action::RemoveProfile)
+                        self.button(self.language.text("Remove Profile", "プロファイルを削除"), Action::RemoveProfile)
                             .enabled(e.draft.borrow().profiles.len() > 1),
                     ),
             )
             .child(Text::caption(format!(
-                "Default profile: {}",
+                "{}{}",
+                self.language.text("Default profile: ", "既定のプロファイル："),
                 e.draft.borrow().profiles[e.draft.borrow().default_profile].name
             )));
         Box::new(
@@ -943,11 +944,11 @@ impl Core {
                 .gap(StackGap::None)
                 .child(Toolbar::new(
                     ActionToolbar::new(self.toolbar.clone())
-                        .title("Settings")
-                        .leading(Action::Cancel, self.button("Cancel", Action::Cancel))
+                        .title(self.language.text("Settings", "設定"))
+                        .leading(Action::Cancel, self.button(self.language.text("Cancel", "キャンセル"), Action::Cancel))
                         .trailing(
                             Action::SaveSettings,
-                            self.button("Save", Action::SaveSettings),
+                            self.button(self.language.text("Save", "保存"), Action::SaveSettings),
                         ),
                 ))
                 .child(
@@ -975,9 +976,7 @@ impl Core {
             let mut list = List::new();
             let matches = self.filtered_commands();
             let empty = matches.is_empty();
-            for (index, (action, label, shortcut)) in
-                self.filtered_commands().into_iter().enumerate()
-            {
+            for (index, (action, label, shortcut)) in matches.into_iter().enumerate() {
                 let pending = self.pending.clone();
                 list = list.row(
                     ListRow::with_interaction(self.interaction(action.clone(), 1), label)
@@ -989,11 +988,11 @@ impl Core {
                 );
             }
             content = content
-                .child(Text::styled("Commands", TextRole::TitleSmall))
+                .child(Text::styled(self.language.text("Commands", "コマンド"), TextRole::TitleSmall))
                 .child(Text::caption(if empty {
-                    "No commands match your search."
+                    self.language.text("No commands match your search.", "一致するコマンドはありません。")
                 } else {
-                    "↑↓ choose · Enter run · Esc close"
+                    self.language.text("↑↓ choose · Enter run · Esc close", "↑↓ 選択 · Enter 実行 · Esc 閉じる")
                 }))
                 .child(self.palette_query.view.clone())
                 .child(
@@ -1006,30 +1005,30 @@ impl Core {
                         .flex_grow(1.0)
                         .flex_shrink(1.0),
                 )
-                .child(self.button("Close", Action::Cancel));
+                .child(self.button(self.language.text("Close", "閉じる"), Action::Cancel));
         } else if panel == Panel::Paste {
-            content = content.child(Text::styled("Paste multiple lines?",TextRole::TitleSmall))
-                .child(Text::body("This text contains line breaks and may run commands immediately in your shell. Paste only text you trust."))
-                .child(HStack::new().gap(StackGap::Small).child(self.button("Cancel",Action::Cancel)).child(self.button("Paste",Action::Confirm)));
+            content = content.child(Text::styled(self.language.text("Paste multiple lines?", "複数行を貼り付けますか？"),TextRole::TitleSmall))
+                .child(Text::body(self.language.text("This text contains line breaks and may run commands immediately in your shell. Paste only text you trust.", "改行を含むため、貼り付けるとシェルでコマンドがすぐに実行される可能性があります。信頼できる内容だけを貼り付けてください。")))
+                .child(HStack::new().gap(StackGap::Small).child(self.button(self.language.text("Cancel", "キャンセル"),Action::Cancel)).child(self.button(self.language.text("Paste", "貼り付け"),Action::Confirm)));
         } else if panel == Panel::Rename {
             content = content
-                .child(Text::styled("Rename Tab", TextRole::TitleSmall))
+                .child(Text::styled(self.language.text("Rename Tab", "タブ名を変更"), TextRole::TitleSmall))
                 .child(self.rename.view.clone())
                 .child(
                     HStack::new()
                         .gap(StackGap::Small)
-                        .child(self.button("Cancel", Action::Cancel))
-                        .child(self.button("Rename", Action::RenameApply)),
+                        .child(self.button(self.language.text("Cancel", "キャンセル"), Action::Cancel))
+                        .child(self.button(self.language.text("Rename", "変更"), Action::RenameApply)),
                 );
         } else {
-            content=content.child(Text::styled(if panel==Panel::CloseWindow {"Close Terminal?"} else {"Close this tab?"},TextRole::TitleSmall)).child(Text::body(if panel==Panel::CloseWindow {"All running sessions will be terminated. Terminal output is not restored after closing."} else {"The process running in this tab will be terminated. Terminal output is not restored after closing."}))
-            .child(HStack::new().gap(StackGap::Small).child(self.button("Cancel",Action::Cancel)).child(self.button("Close",Action::Confirm).style(ButtonStyle::Danger)));
+            content=content.child(Text::styled(if panel==Panel::CloseWindow {self.language.text("Close Terminal?", "ターミナルを閉じますか？")} else {self.language.text("Close this tab?", "このタブを閉じますか？")},TextRole::TitleSmall)).child(Text::body(if panel==Panel::CloseWindow {self.language.text("All running sessions will be terminated. Terminal output is not restored after closing.", "実行中のセッションはすべて終了します。閉じた後に出力を復元することはできません。")} else {self.language.text("The process running in this tab will be terminated. Terminal output is not restored after closing.", "このタブで実行中の処理が終了します。閉じた後に出力を復元することはできません。")}))
+            .child(HStack::new().gap(StackGap::Small).child(self.button(self.language.text("Cancel", "キャンセル"),Action::Cancel)).child(self.button(self.language.text("Close", "閉じる"),Action::Confirm).style(ButtonStyle::Danger)));
         }
         Dialog::new()
             .accessibility_label(if panel == Panel::Commands {
-                "Terminal commands"
+                self.language.text("Terminal commands", "ターミナルのコマンド")
             } else {
-                "Terminal confirmation"
+                self.language.text("Terminal confirmation", "ターミナルの確認")
             })
             .content(content)
     }
@@ -1322,11 +1321,11 @@ impl View for TerminalUi {
             ContentArea::pane(
                 VStack::new()
                     .gap(StackGap::Medium)
-                    .child(Text::styled("No open sessions", TextRole::TitleSmall))
-                    .child(Text::body("Open a new tab to start a shell."))
+                    .child(Text::styled(self.core.language.text("No open sessions", "開いているセッションはありません"), TextRole::TitleSmall))
+                    .child(Text::body(self.core.language.text("Open a new tab to start a shell.", "新しいタブでシェルを開けます。")))
                     .child(
                         self.core
-                            .button("New Tab", Action::New(w.settings.borrow().default_profile)),
+                            .button(self.core.language.text("New Tab", "新しいタブ"), Action::New(w.settings.borrow().default_profile)),
                     ),
             )
             .paint(frames.body, c);
@@ -1613,7 +1612,10 @@ impl View for TerminalUi {
                         Action::Rename,
                         Action::CloseTab,
                     ];
-                    let labels = ["Copy", "Paste", "Find…", "Rename Tab…", "Close Tab"];
+                    let language = self.core.language;
+                    let labels = [language.text("Copy", "コピー"), language.text("Paste", "貼り付け"),
+                                  language.text("Find…", "検索…"), language.text("Rename Tab…", "タブ名を変更…"),
+                                  language.text("Close Tab", "タブを閉じる")];
                     let id = self.core.next_context.get() + 1;
                     self.core.next_context.set(id);
                     self.core
@@ -1692,7 +1694,11 @@ mod tests {
     use super::*;
     use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
     fn fixture() -> TerminalUi {
-        let core = Core::new();
+        fixture_in(Language::English)
+    }
+
+    fn fixture_in(language: Language) -> TerminalUi {
+        let core = Core::with_language(language);
         *core.workspace.borrow_mut() = Workspace::new(Settings::default());
         for p in core.workspace.borrow().all() {
             p.session.borrow_mut().suppress_launch();
@@ -1759,6 +1765,33 @@ mod tests {
             result
         }
     }
+    #[test]
+    fn japanese_command_search_keeps_english_aliases_and_shortcuts() {
+        let v = fixture_in(Language::Japanese);
+        for query in ["タブを閉じる", "close tab"] {
+            v.core.palette_query.state.set_value(query);
+            let commands = v.core.filtered_commands();
+            assert_eq!(commands, [(Action::CloseTab, "タブを閉じる".into(), "Ctrl+Shift+W".into())]);
+        }
+        v.core.palette_query.state.set_value("新しいタブ");
+        assert!(v.core.filtered_commands().iter().any(|(_, label, shortcut)|
+            label == "新しいタブ" && shortcut == "Ctrl+Shift+T"
+        ));
+    }
+
+    #[test]
+    fn localized_setting_labels_keep_existing_palette_and_cursor_keys() {
+        let mut saved = Settings::default();
+        saved.palette = "Dark".into();
+        saved.cursor = "Underline".into();
+        let editor = Editor::new(saved, Language::Japanese);
+        assert_eq!(editor.palette.display_value(&editor.palette.value.get()), "ダーク");
+        assert_eq!(editor.cursor.display_value(&editor.cursor.value.get()), "下線");
+        let updated = editor.settings().unwrap();
+        assert_eq!(updated.palette, "Dark");
+        assert_eq!(updated.cursor, "Underline");
+    }
+
     #[test]
     fn integrated_caption_reserves_system_controls_and_removes_body_tabstrip() {
         let v = fixture();
@@ -2120,10 +2153,10 @@ mod tests {
         let v = fixture();
         assert!(
             !v.core
-                .commands()
+                .command_entries()
                 .iter()
-                .any(|(_, label, _)| label.to_lowercase().contains("split")
-                    || label.to_lowercase().contains("pane"))
+                .any(|entry| entry.english.to_lowercase().contains("split")
+                    || entry.english.to_lowercase().contains("pane"))
         );
         assert!(
             v.key(

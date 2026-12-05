@@ -32,7 +32,7 @@ impl App for TerminalApp {
         }
     }
     fn window(&self) -> WindowOptions {
-        WindowOptions::new("Terminal")
+        WindowOptions::new(self.core.display_title())
             .size(1040.0, 700.0)
             .resizable(true)
             .titlebar(self.core.titlebar())
