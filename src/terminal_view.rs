@@ -213,17 +213,26 @@ fn color(value: vt100::Color, default: Color) -> Color {
         }
     }
 }
+fn terminal_palette(palette: &str, window_theme: Theme) -> Theme {
+    let dark = match palette {
+        "Dark" => true,
+        "Light" => false,
+        _ => return window_theme,
+    };
+    if window_theme.is_dark() == dark {
+        window_theme
+    } else {
+        window_theme.design_system.theme(dark)
+    }
+}
+
 impl View for TerminalView {
     fn measure(&self, c: Constraints, _: &mut MeasureContext<'_>) -> Size {
         c.constrain(c.maximum)
     }
     fn paint(&self, bounds: Rect, c: &mut PaintContext<'_>) {
         let settings = self.settings.borrow();
-        let theme = match settings.palette.as_str() {
-            "Dark" => Theme::DARK,
-            "Light" => Theme::LIGHT,
-            _ => *c.theme,
-        };
+        let theme = terminal_palette(&settings.palette, *c.theme);
         let font_size = settings.font_size;
         let line = font_size * 1.4;
         let metrics = Text::styled("M", TextRole::Code)
@@ -615,5 +624,29 @@ mod tests {
             ),
             b"\x1b[<2;9;5m"
         );
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_terminal_appearance_follows_the_selected_design_provider() {
+        for window_theme in [Theme::MATERIAL_LIGHT, Theme::DARK] {
+            let provider = window_theme.design_system;
+            for (name, dark) in [("Light", false), ("Dark", true)] {
+                let palette = terminal_palette(name, window_theme);
+                assert_eq!(palette.design_system, provider);
+                assert_eq!(palette.is_dark(), dark);
+                assert_eq!(
+                    palette.surface.pane_background,
+                    provider.theme(dark).surface.pane_background,
+                );
+            }
+        }
+        let custom = Theme::MATERIAL_DARK.with_accent(Color::rgb(40, 85, 120));
+        assert_eq!(terminal_palette("System", custom), custom);
+        assert_eq!(terminal_palette("Dark", custom), custom);
     }
 }
