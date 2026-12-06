@@ -36,6 +36,11 @@ builds the native application.
 | Ctrl+Shift+T | New default-profile tab |
 | Ctrl+Shift+W | Close active tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+F6 | Move keyboard focus between the shell and the tab strip |
+| Tab | Move focus through the tab strip controls |
+| Left / Right, Home / End | Focus and select a tab while the tab strip has keyboard focus |
+| Enter / Space | Activate the focused tab or button |
+| Esc | Return to the shell from the tab strip |
 | Ctrl+Shift+PageUp / PageDown | Move tab left / right |
 | Ctrl+Shift+P | Commands |
 | Ctrl+Shift+F | Find |

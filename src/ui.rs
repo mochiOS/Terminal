@@ -230,6 +230,7 @@ pub(crate) struct Core {
     tab_scroll: ScrollState,
     tab_reveal: Rc<Cell<Option<(usize, usize, u32)>>>,
     caption_bounds: Cell<Option<Rect>>,
+    caption_keyboard: Cell<bool>,
     content_bounds: Cell<Option<Rect>>,
     panel: Cell<Panel>,
     find_visible: Cell<bool>,
@@ -272,6 +273,7 @@ impl Core {
             tab_scroll: ScrollState::new(),
             tab_reveal: Rc::new(Cell::new(None)),
             caption_bounds: Cell::new(None),
+            caption_keyboard: Cell::new(false),
             content_bounds: Cell::new(None),
             panel: Cell::new(Panel::None),
             find_visible: Cell::new(false),
@@ -682,6 +684,16 @@ impl Core {
             .separator(true)
             .center(drag_region(TerminalTitleBar { core: self.clone() }).including_controls())
     }
+    fn set_caption_keyboard(&self, focused: bool) {
+        if self.caption_keyboard.replace(focused) != focused
+            && let Some(pane) = self.selected()
+        {
+            pane.view.focused.set(
+                !focused && self.panel.get() == Panel::None && !self.find.state.is_focused(),
+            );
+        }
+    }
+
     fn select_caption_tab(&self) {
         let selected = self.tab_selected.get();
         let mut workspace = self.workspace.borrow_mut();
@@ -1071,8 +1083,8 @@ impl View for CaptionTabs {
     }
 }
 
-/// Caption input stays separate from terminal input: Enter and typed text are
-/// routed only by TerminalUi, never to the tab labels or profile button.
+/// The keyboard reaches caption controls through a separate focus area.
+/// Shell input remains with TerminalUi while that area is inactive.
 struct TerminalTitleBar {
     core: Rc<Core>,
 }
@@ -1101,7 +1113,38 @@ impl View for TerminalTitleBar {
         ) {
             return EventResult::Consumed;
         }
-        if matches!(
+        match event {
+            ViewEvent::KeyboardFocusRequested { bounds: target } => {
+                let in_caption = target.is_some_and(|target| {
+                    bounds.contains(Point::new(
+                        target.origin.x + target.size.width * 0.5,
+                        target.origin.y + target.size.height * 0.5,
+                    ))
+                });
+                self.core.set_caption_keyboard(context.focus_visible() && in_caption);
+            }
+            ViewEvent::FocusVisibilityChanged { visible: false }
+            | ViewEvent::FocusChanged { focused: false } => self.core.set_caption_keyboard(false),
+            _ => {}
+        }
+        if self.core.panel.get() == Panel::None
+            && let ViewEvent::KeyPressed { key, modifiers } = event
+        {
+            let switch_area = *key == Key::Function(6)
+                && modifiers.shortcut() && !modifiers.alt() && !modifiers.shift();
+            let in_caption = self.core.caption_keyboard.get();
+            if in_caption && (switch_area || (*key == Key::Escape && modifiers.bits() == 0)) {
+                self.core.set_caption_keyboard(false);
+                context.clear_keyboard_focus();
+                context.request_redraw();
+                return EventResult::Consumed;
+            }
+            if switch_area && self.core.tabs.request_item_focus(self.core.tab_selected.get(), context) {
+                self.core.find.state.set_focused(false);
+                return EventResult::Consumed;
+            }
+        }
+        if !self.core.caption_keyboard.get() && matches!(
             event,
             ViewEvent::KeyPressed { .. }
                 | ViewEvent::TextInput { .. }
@@ -1334,6 +1377,7 @@ impl View for TerminalUi {
             pane.view.focused.set(
                 active == Some(pane.id)
                     && self.core.panel.get() == Panel::None
+                    && !self.core.caption_keyboard.get()
                     && !self.core.find.state.is_focused(),
             );
             if split {
@@ -2020,6 +2064,66 @@ mod tests {
         assert!(c.pending_paste.borrow().is_none());
         assert!(c.prepare_paste("x".repeat(60001)).is_err());
     }
+    #[test]
+    fn keyboard_can_enter_the_tab_strip_activate_a_tab_and_return_to_the_shell() {
+        use viewkit::{
+            accessibility::AccessibilityRole,
+            event::EventDispatcher,
+            platform::PlatformEvent,
+        };
+
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let ui = fixture();
+            ui.core.queue(Action::New(0));
+            ui.core.apply();
+            ui.core.queue(Action::NextTab(-1));
+            ui.core.apply();
+            for pane in ui.core.workspace.borrow().all() {
+                pane.session.borrow_mut().suppress_launch();
+            }
+
+            let view = window(&ui);
+            let bounds = Rect::new(0., 0., 1040., 700.);
+            let mut dispatcher = EventDispatcher::new();
+            let mut text = TextMeasurer::new();
+            let paint = |text: &mut TextMeasurer| {
+                let mut display = DisplayList::new();
+                let mut nodes = Vec::new();
+                view.paint(bounds, &mut PaintContext::new(&mut display, &theme, &theme.typography, text)
+                    .with_accessibility_nodes(&mut nodes));
+                nodes
+            };
+            let dispatch = |dispatcher: &mut EventDispatcher, text: &mut TextMeasurer, event| {
+                dispatcher.dispatch(&view, bounds, &event,
+                    &mut EventContext::new(&theme, &theme.typography, text))
+            };
+            let key = |key, bits| PlatformEvent::KeyPressed { key, modifiers: KeyModifiers::from_bits(bits) };
+            let focused_tab = |nodes: &[viewkit::accessibility::AccessibilityNode]| {
+                nodes.iter().filter(|node| node.role == AccessibilityRole::Tab).position(|node| node.focused)
+            };
+
+            dispatcher.set_accessibility_nodes(&paint(&mut text));
+            dispatch(&mut dispatcher, &mut text, PlatformEvent::Focused(true));
+            dispatch(&mut dispatcher, &mut text, key(Key::Function(6), KeyModifiers::CONTROL));
+            dispatcher.set_accessibility_nodes(&paint(&mut text));
+            dispatch(&mut dispatcher, &mut text, PlatformEvent::RedrawRequested);
+            assert_eq!(focused_tab(&paint(&mut text)), Some(0), "Ctrl+F6 must focus the selected tab");
+            assert!(!ui.core.selected().unwrap().view.focused.get());
+
+            dispatch(&mut dispatcher, &mut text, key(Key::Tab, 0));
+            assert_eq!(focused_tab(&paint(&mut text)), Some(1));
+            assert_eq!(ui.core.workspace.borrow().active, 0, "navigation must not switch shell sessions");
+            dispatch(&mut dispatcher, &mut text, key(Key::Enter, 0));
+            assert_eq!(ui.core.workspace.borrow().active, 1);
+            dispatch(&mut dispatcher, &mut text, key(Key::ArrowLeft, 0));
+            assert_eq!(focused_tab(&paint(&mut text)), Some(0));
+            assert_eq!(ui.core.workspace.borrow().active, 0);
+            dispatch(&mut dispatcher, &mut text, key(Key::Escape, 0));
+            assert_eq!(focused_tab(&paint(&mut text)), None);
+            assert!(ui.core.selected().unwrap().view.focused.get());
+        }
+    }
+
     #[test]
     fn command_palette_keyboard_selection_runs_the_selected_command() {
         let v = fixture();
