@@ -764,7 +764,10 @@ impl Core {
                         .content(tabs),
                     state: self.tab_scroll.clone(),
                     reveal: self.tab_reveal.clone(),
-                    selected: w.active,
+                    tabs: self.tabs.clone(),
+                    keyboard_in_caption: self.caption_keyboard.get(),
+                    selected: self.tabs.ordered_values().iter()
+                        .position(|value| *value == self.tab_selected.get()).unwrap_or(w.active),
                     count: w.tabs.len(),
                     item_width: width,
                 }
@@ -1049,9 +1052,28 @@ struct CaptionTabs {
     scroll: Scroll,
     state: ScrollState,
     reveal: Rc<Cell<Option<(usize, usize, u32)>>>,
+    tabs: TabsInteractionState,
+    keyboard_in_caption: bool,
     selected: usize,
     count: usize,
     item_width: f32,
+}
+impl CaptionTabs {
+    fn reveal_index(&self, index: usize, bounds: Rect) -> bool {
+        if bounds.size.width <= 0.0 {
+            return false;
+        }
+        let right = (index + 1) as f32 * self.item_width;
+        let minimum = (right - bounds.size.width).max(0.0);
+        let maximum = (right - self.item_width).max(minimum);
+        let offset = self.state.offset_x();
+        let desired = offset.clamp(minimum, maximum);
+        if desired == offset {
+            return false;
+        }
+        self.state.set_offset(desired, 0.0);
+        true
+    }
 }
 impl View for CaptionTabs {
     fn measure(&self, constraints: Constraints, context: &mut MeasureContext<'_>) -> Size {
@@ -1060,15 +1082,12 @@ impl View for CaptionTabs {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         let key = (self.selected, self.count, bounds.size.width.to_bits());
         if self.reveal.get() != Some(key) {
-            let left = self.selected as f32 * self.item_width;
-            let right = left + self.item_width;
-            let offset = self.state.offset_x();
-            if left < offset {
-                self.state.set_offset(left, 0.0);
-            } else if right > offset + bounds.size.width {
-                self.state
-                    .set_offset((right - bounds.size.width).max(0.0), 0.0);
-            }
+            let focused = if self.keyboard_in_caption {
+                self.tabs.focused_document_index()
+            } else {
+                None
+            };
+            self.reveal_index(focused.unwrap_or(self.selected), bounds);
             self.reveal.set(Some(key));
         }
         self.scroll.paint(bounds, context);
@@ -1079,7 +1098,15 @@ impl View for CaptionTabs {
         event: &ViewEvent,
         context: &mut EventContext<'_>,
     ) -> EventResult {
-        self.scroll.handle_event(bounds, event, context)
+        let result = self.scroll.handle_event(bounds, event, context);
+        if context.focus_visible()
+            && matches!(event, ViewEvent::KeyboardFocusRequested { bounds: Some(_) })
+            && let Some(index) = self.tabs.focused_document_index()
+            && self.reveal_index(index, bounds)
+        {
+            context.request_redraw_in(bounds);
+        }
+        result
     }
 }
 
@@ -1114,15 +1141,6 @@ impl View for TerminalTitleBar {
             return EventResult::Consumed;
         }
         match event {
-            ViewEvent::KeyboardFocusRequested { bounds: target } => {
-                let in_caption = target.is_some_and(|target| {
-                    bounds.contains(Point::new(
-                        target.origin.x + target.size.width * 0.5,
-                        target.origin.y + target.size.height * 0.5,
-                    ))
-                });
-                self.core.set_caption_keyboard(context.focus_visible() && in_caption);
-            }
             ViewEvent::FocusVisibilityChanged { visible: false }
             | ViewEvent::FocusChanged { focused: false } => self.core.set_caption_keyboard(false),
             _ => {}
@@ -1162,6 +1180,16 @@ impl View for TerminalTitleBar {
         } else {
             EventResult::Ignored
         };
+        if let ViewEvent::KeyboardFocusRequested { bounds: target } = event {
+            let in_caption = self.core.tabs.focused_document_index().is_some()
+                || target.is_some_and(|target| {
+                    bounds.contains(Point::new(
+                        target.origin.x + target.size.width * 0.5,
+                        target.origin.y + target.size.height * 0.5,
+                    ))
+                });
+            self.core.set_caption_keyboard(context.focus_visible() && in_caption);
+        }
         self.core.select_caption_tab();
         self.core.apply();
         self.core.present_dropdown(event, context);
@@ -1928,6 +1956,79 @@ mod tests {
                 .iter()
                 .any(|node| node.label.as_deref() == Some("Profiles and terminal actions"))
         );
+    }
+
+    #[test]
+    fn keyboard_reveals_focused_document_tabs_in_a_narrow_caption() {
+        use viewkit::{event::EventDispatcher, platform::PlatformEvent};
+
+        for mut theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            theme.typography.label.size *= 24.0 / 13.0;
+            theme.typography.label.line_height *= 24.0 / 13.0;
+            let ui = fixture();
+            for _ in 0..6 {
+                ui.core.queue(Action::New(0));
+                ui.core.apply();
+            }
+            ui.core.queue(Action::NextTab(1));
+            ui.core.apply();
+            for pane in ui.core.workspace.borrow().all() {
+                pane.session.borrow_mut().suppress_launch();
+            }
+
+            let view = window(&ui);
+            let bounds = Rect::new(0., 0., 500., 680.);
+            let mut text = TextMeasurer::new();
+            let mut dispatcher = EventDispatcher::new();
+            let paint = |text: &mut TextMeasurer| {
+                let mut list = DisplayList::new();
+                let mut nodes = Vec::new();
+                view.paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, text)
+                    .with_accessibility_nodes(&mut nodes));
+                nodes
+            };
+            let dispatch = |dispatcher: &mut EventDispatcher, text: &mut TextMeasurer, event| {
+                dispatcher.dispatch(&view, bounds, &event,
+                    &mut EventContext::new(&theme, &theme.typography, text))
+            };
+            let redraw = |dispatcher: &mut EventDispatcher, text: &mut TextMeasurer| {
+                dispatcher.set_accessibility_nodes(&paint(text));
+                dispatch(dispatcher, text, PlatformEvent::RedrawRequested);
+                paint(text)
+            };
+            let key = |key, bits| PlatformEvent::KeyPressed { key, modifiers: KeyModifiers::from_bits(bits) };
+            let assert_visible = |nodes: &[viewkit::accessibility::AccessibilityNode], index| {
+                let tab = nodes.iter().filter(|node| node.role == AccessibilityRole::Tab).nth(index).unwrap();
+                let plus = nodes.iter().find(|node| node.label.as_deref() == Some("New tab (Ctrl+Shift+T)")).unwrap();
+                assert!(tab.focused);
+                assert!(tab.bounds.origin.x >= -1.0 && tab.bounds.origin.x + tab.bounds.size.width <= plus.bounds.origin.x,
+                    "keyboard focus must reveal the entire tab inside the scroll viewport");
+            };
+
+            dispatcher.set_accessibility_nodes(&paint(&mut text));
+            dispatch(&mut dispatcher, &mut text, PlatformEvent::Focused(true));
+            dispatch(&mut dispatcher, &mut text, key(Key::Function(6), KeyModifiers::CONTROL));
+            assert_visible(&redraw(&mut dispatcher, &mut text), 0);
+            assert_eq!(ui.core.tab_scroll.offset_x(), 0.0);
+
+            dispatch(&mut dispatcher, &mut text, key(Key::Tab, 0));
+            assert!(ui.core.tab_scroll.offset_x() > 0.0,
+                "Tab must reveal an offscreen target before switching shell sessions");
+            assert!(ui.core.caption_keyboard.get());
+            assert_visible(&redraw(&mut dispatcher, &mut text), 1);
+            assert_eq!(ui.core.workspace.borrow().active, 0);
+            assert!(!ui.core.selected().unwrap().view.focused.get());
+
+            dispatch(&mut dispatcher, &mut text, key(Key::End, 0));
+            assert!(ui.core.caption_keyboard.get());
+            assert_visible(&redraw(&mut dispatcher, &mut text), 6);
+            assert_eq!(ui.core.workspace.borrow().active, 6);
+            dispatch(&mut dispatcher, &mut text, key(Key::Home, 0));
+            assert_visible(&redraw(&mut dispatcher, &mut text), 0);
+            assert_eq!(ui.core.workspace.borrow().active, 0);
+            dispatch(&mut dispatcher, &mut text, key(Key::Escape, 0));
+            assert!(ui.core.selected().unwrap().view.focused.get());
+        }
     }
 
     #[test]
