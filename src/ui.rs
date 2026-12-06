@@ -1731,7 +1731,11 @@ impl View for TerminalUi {
         for (pane, frame) in pane_frames {
             pane.view
                 .focused
-                .set(active == Some(pane.id) && !self.core.find.state.is_focused());
+                .set(
+                    active == Some(pane.id)
+                        && !self.core.caption_keyboard.get()
+                        && !self.core.find.state.is_focused(),
+                );
             let pointer = e.position().is_some();
             if active == Some(pane.id)
                 || pointer
@@ -2210,6 +2214,12 @@ mod tests {
             dispatch(&mut dispatcher, &mut text, PlatformEvent::RedrawRequested);
             assert_eq!(focused_tab(&paint(&mut text)), Some(0), "Ctrl+F6 must focus the selected tab");
             assert!(!ui.core.selected().unwrap().view.focused.get());
+            dispatch(&mut dispatcher, &mut text, PlatformEvent::KeyReleased {
+                key: Key::Function(6),
+                modifiers: KeyModifiers::from_bits(KeyModifiers::CONTROL),
+            });
+            assert!(!ui.core.selected().unwrap().view.focused.get(),
+                "releasing the caption shortcut must keep the shell unfocused");
 
             dispatch(&mut dispatcher, &mut text, key(Key::Tab, 0));
             assert_eq!(focused_tab(&paint(&mut text)), Some(1));
