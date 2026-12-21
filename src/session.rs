@@ -8,6 +8,7 @@ pub(crate) struct TerminalSession {
     pub buffer: TerminalBuffer,
     dimensions: (usize, usize),
     dirty: bool,
+    input_sent: bool,
     transport: Option<crate::transport::Transport>,
     attempted: bool,
     pub profile: Profile,
@@ -24,6 +25,7 @@ impl TerminalSession {
             buffer: TerminalBuffer::new(scrollback),
             dimensions: (80, 24),
             dirty: true,
+            input_sent: false,
             transport: None,
             attempted: false,
             profile,
@@ -104,10 +106,6 @@ impl TerminalSession {
         }
         if let Some(transport) = self.transport.as_mut() {
             changed |= transport.poll(&mut self.buffer);
-            let replies = self.buffer.replies();
-            if !replies.is_empty() {
-                let _ = transport.send(&replies);
-            }
             if transport.exited && transport.output_closed && !transport.exit_reported {
                 let status = transport
                     .exit_status
@@ -131,6 +129,18 @@ impl TerminalSession {
     #[cfg(mochios_pty_launch_probe_310)]
     pub fn visible_text(&self, columns: usize, rows: usize) -> String {
         self.buffer.visible_text(columns, rows)
+    }
+    // Pick up a prompt that arrived during layout without another waitpid.
+    pub fn read_after_input(&mut self) {
+        if !std::mem::take(&mut self.input_sent) || self.protected_input {
+            return;
+        }
+        if let Some(transport) = self.transport.as_mut()
+            && !transport.exited
+            && transport.read_output(&mut self.buffer)
+        {
+            self.dirty = true;
+        }
     }
     pub fn scroll(&mut self, rows: i32) -> bool {
         self.buffer.scroll(rows)
@@ -224,7 +234,10 @@ impl TerminalSession {
         self.dirty = true;
         if let Some(transport) = self.transport.as_mut() {
             match transport.send(bytes) {
-                Ok(()) => return true,
+                Ok(()) => {
+                    self.input_sent = true;
+                    return true;
+                }
                 Err(error) => self
                     .buffer
                     .push_message(&format!("Input was not accepted: {error}")),

@@ -3,16 +3,21 @@ use std::num::NonZeroU16;
 #[derive(Default)]
 pub(crate) struct Events {
     pub title: String,
+    title_changed: bool,
     pub bell: bool,
     replies: Vec<u8>,
 }
 impl vt100::Callbacks for Events {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
-        self.title = String::from_utf8_lossy(title)
+        let title: String = String::from_utf8_lossy(title)
             .chars()
             .filter(|c| !c.is_control())
             .take(128)
             .collect();
+        if self.title != title {
+            self.title = title;
+            self.title_changed = true;
+        }
     }
     fn audible_bell(&mut self, _: &mut vt100::Screen) {
         self.bell = true;
@@ -95,6 +100,9 @@ impl TerminalBuffer {
     }
     pub fn title(&self) -> &str {
         &self.parser.callbacks().title
+    }
+    pub fn take_title_changed(&mut self) -> bool {
+        std::mem::take(&mut self.parser.callbacks_mut().title_changed)
     }
     pub fn take_bell(&mut self) -> bool {
         std::mem::take(&mut self.parser.callbacks_mut().bell)
@@ -215,6 +223,10 @@ mod tests {
         b.push_bytes(b"\x1b[3;4H\x1b[6n\x1b]2;cargo test\x07\x1b]52;c;secret\x07");
         assert_eq!(b.replies(), b"\x1b[3;4R");
         assert_eq!(b.title(), "cargo test");
+        assert!(b.take_title_changed());
+        assert!(!b.take_title_changed());
+        b.push_bytes(b"\x1b]2;cargo test\x07");
+        assert!(!b.take_title_changed());
     }
     #[test]
     fn find_visits_each_match_forward_backward_and_wraps() {

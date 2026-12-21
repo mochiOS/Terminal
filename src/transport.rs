@@ -162,7 +162,13 @@ impl Transport {
             buffer.push_message(&format!("terminal: input failed: {error}"));
             changed = true;
         }
+        changed |= self.read_output(buffer);
+        changed
+    }
+    pub(crate) fn read_output(&mut self, buffer: &mut TerminalBuffer) -> bool {
+        let mut changed = false;
         if !self.output_closed {
+            let master = self.master.as_mut().unwrap();
             let mut bytes = [0; 4096];
             for _ in 0..16 {
                 match master.read(&mut bytes) {
@@ -188,6 +194,10 @@ impl Transport {
                     }
                 }
             }
+        }
+        let replies = buffer.replies();
+        if !replies.is_empty() {
+            let _ = self.send(&replies);
         }
         changed
     }

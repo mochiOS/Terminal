@@ -1324,11 +1324,10 @@ impl View for TerminalUi {
         let mut running = false;
         for pane in &panes {
             let mut session = pane.session.borrow_mut();
-            let previous_title = session.buffer.title().to_owned();
             if session.poll() {
                 self.core.last_activity.set(Instant::now());
             }
-            if previous_title != session.buffer.title() {
+            if session.buffer.take_title_changed() {
                 if let Some(caption) = self.core.caption_bounds.get() {
                     c.request_redraw_in_at(caption, Instant::now());
                 }

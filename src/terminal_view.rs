@@ -254,6 +254,7 @@ impl View for TerminalView {
         });
         let mut session = self.session.borrow_mut();
         session.resize(cols, rows);
+        session.read_after_input();
         Rectangle::new()
             .color(RectangleColor::Custom(theme.surface.pane_background))
             .paint(bounds, c);
