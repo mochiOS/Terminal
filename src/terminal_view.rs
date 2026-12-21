@@ -162,19 +162,6 @@ impl TerminalView {
         self.session.borrow_mut().send(&bytes);
         true
     }
-    fn selected(&self, row: u16, col: u16) -> bool {
-        let s = self.selection.borrow();
-        if let Some(s) = s.as_ref() {
-            let (a, b) = if s.start <= s.end {
-                (s.start, s.end)
-            } else {
-                (s.end, s.start)
-            };
-            (row, col) >= a && (row, col) <= b
-        } else {
-            false
-        }
-    }
 }
 fn color(value: vt100::Color, default: Color) -> Color {
     match value {
@@ -267,13 +254,54 @@ impl View for TerminalView {
         });
         let mut session = self.session.borrow_mut();
         session.resize(cols, rows);
-        session.poll();
         Rectangle::new()
             .color(RectangleColor::Custom(theme.surface.pane_background))
             .paint(bounds, c);
         c.display_list
             .push(viewkit::draw_command::DrawCommand::PushClip { rect: content });
         let screen = session.buffer.screen();
+        let selection = self
+            .selection
+            .borrow()
+            .as_ref()
+            .map(|s| s.start.min(s.end)..=s.start.max(s.end));
+        let highlight = self.highlight.get();
+        let marked = |row, col| {
+            selection
+                .as_ref()
+                .is_some_and(|range| range.contains(&(row, col)))
+                || highlight.is_some_and(|(r, a, b)| r == row && col >= a && col <= b)
+        };
+        let style_at = |cell: &vt100::Cell, row, col| {
+            let mut fg = color(cell.fgcolor(), theme.colors.text_primary);
+            let mut bg = color(cell.bgcolor(), theme.surface.pane_background);
+            if cell.inverse() {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if cell.dim() {
+                fg = fg.with_alpha(150);
+            }
+            if marked(row, col) {
+                bg = if self.focused.get() {
+                    c.theme.list.selected_background
+                } else {
+                    c.theme.list.inactive_selected_background
+                };
+                fg = if self.focused.get() {
+                    c.theme.list.selected_foreground
+                } else {
+                    c.theme.list.inactive_selected_foreground
+                };
+            }
+            Style {
+                fg,
+                bg,
+                bold: cell.bold(),
+                underline: cell.underline(),
+            }
+        };
+
+        let mut text = String::with_capacity(cols);
         for row in 0..rows as u16 {
             let mut col = 0;
             while col < cols as u16 {
@@ -282,77 +310,27 @@ impl View for TerminalView {
                     col += 1;
                     continue;
                 }
-                let mut fg = color(cell.fgcolor(), theme.colors.text_primary);
-                let mut bg = color(cell.bgcolor(), theme.surface.pane_background);
-                if cell.inverse() {
-                    std::mem::swap(&mut fg, &mut bg);
+                if cell.contents().is_empty()
+                    && cell.bgcolor() == vt100::Color::Default
+                    && !cell.inverse()
+                    && !cell.underline()
+                    && !marked(row, col)
+                {
+                    col += 1;
+                    continue;
                 }
-                if cell.dim() {
-                    fg = fg.with_alpha(150);
-                }
-                let found = self
-                    .highlight
-                    .get()
-                    .is_some_and(|(r, a, b)| r == row && col >= a && col <= b);
-                if self.selected(row, col) || found {
-                    bg = if self.focused.get() {
-                        c.theme.list.selected_background
-                    } else {
-                        c.theme.list.inactive_selected_background
-                    };
-                    fg = if self.focused.get() {
-                        c.theme.list.selected_foreground
-                    } else {
-                        c.theme.list.inactive_selected_foreground
-                    };
-                }
-                let style = Style {
-                    fg,
-                    bg,
-                    bold: cell.bold(),
-                    underline: cell.underline(),
-                };
+                let style = style_at(cell, row, col);
                 let start = col;
-                let mut text = String::new();
+                text.clear();
                 if cell.is_wide() || !cell.contents().is_ascii() {
                     text.push_str(cell.contents());
                     col += if cell.is_wide() { 2 } else { 1 };
                 } else {
                     loop {
                         let cell = screen.cell(row, col).unwrap();
-                        let mut next_fg = color(cell.fgcolor(), theme.colors.text_primary);
-                        let mut next_bg = color(cell.bgcolor(), theme.surface.pane_background);
-                        if cell.inverse() {
-                            std::mem::swap(&mut next_fg, &mut next_bg);
-                        }
-                        if cell.dim() {
-                            next_fg = next_fg.with_alpha(150);
-                        }
-                        if self.selected(row, col)
-                            || self
-                                .highlight
-                                .get()
-                                .is_some_and(|(r, a, b)| r == row && col >= a && col <= b)
-                        {
-                            next_bg = if self.focused.get() {
-                                c.theme.list.selected_background
-                            } else {
-                                c.theme.list.inactive_selected_background
-                            };
-                            next_fg = if self.focused.get() {
-                                c.theme.list.selected_foreground
-                            } else {
-                                c.theme.list.inactive_selected_foreground
-                            };
-                        }
                         if cell.is_wide()
                             || !cell.contents().is_ascii()
-                            || (Style {
-                                fg: next_fg,
-                                bg: next_bg,
-                                bold: cell.bold(),
-                                underline: cell.underline(),
-                            }) != style
+                            || (col != start && style_at(cell, row, col) != style)
                         {
                             break;
                         }
