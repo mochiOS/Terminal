@@ -56,6 +56,18 @@ impl App for TerminalApp {
     fn protected_presentation_failed(&mut self, _: WindowId) {
         self.core.consent.borrow_mut().withdraw();
     }
+    fn next_update_at(&self, window: WindowId) -> Option<std::time::Instant> {
+        if window == WindowId::PRIMARY {
+            self.core.next_poll.get()
+        } else {
+            None
+        }
+    }
+
+    fn update_window(&mut self, window: WindowId) -> bool {
+        window == WindowId::PRIMARY && self.core.poll()
+    }
+
     fn close_requested(&mut self) -> bool {
         self.core.request_close()
     }

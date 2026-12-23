@@ -276,6 +276,10 @@ impl Presenter {
             Err(reason) => self.failure("registration", reason.raw()),
         }
     }
+    pub fn presentation_state(&self) -> Option<(Correlation, bool)> {
+        self.question.as_ref().map(|q| (q.correlation, q.armed))
+    }
+
     pub fn binding(&self) -> Option<presentation::Protected> {
         self.question
             .as_ref()

@@ -245,6 +245,7 @@ pub(crate) struct Core {
     pending_paste: RefCell<Option<(u64, String)>>,
     context: RefCell<Option<(u64, u64, u64, Vec<Action>)>>,
     drag: RefCell<Option<(Vec<bool>, bool, Rect)>>,
+    pub next_poll: Cell<Option<Instant>>,
     last_activity: Cell<Instant>,
     pub exit_confirmed: Cell<bool>,
     focused: Cell<bool>,
@@ -288,6 +289,7 @@ impl Core {
             pending_paste: RefCell::new(None),
             context: RefCell::new(None),
             drag: RefCell::new(None),
+            next_poll: Cell::new(None),
             last_activity: Cell::new(Instant::now()),
             exit_confirmed: Cell::new(false),
             focused: Cell::new(true),
@@ -345,6 +347,45 @@ impl Core {
     fn selected(&self) -> Option<Rc<crate::workspace::Pane>> {
         self.workspace.borrow().selected()
     }
+    pub fn poll(&self) -> bool {
+        let mut running = false;
+        let mut changed = false;
+        for pane in self.workspace.borrow().all() {
+            let mut session = pane.session.borrow_mut();
+            changed |= session.poll();
+            running |= session.needs_poll();
+            if session.buffer.take_bell() {
+                *self.notice.borrow_mut() = "Bell in a terminal session".into();
+                changed = true;
+            }
+        }
+
+        #[cfg(target_os = "mochios")]
+        {
+            let mut consent = self.consent.borrow_mut();
+            let previous = consent.presentation_state();
+            consent.poll(
+                self.selected(),
+                self.focused.get() && self.panel.get() == Panel::None && !self.find.state.is_focused(),
+            );
+            changed |= previous != consent.presentation_state();
+            if let Some(message) = consent.take_notice() {
+                *self.notice.borrow_mut() = message;
+                changed = true;
+            }
+        }
+
+        let now = Instant::now();
+        if changed {
+            self.last_activity.set(now);
+        }
+        self.next_poll.set(running.then(|| {
+            let active = now.duration_since(self.last_activity.get()) < Duration::from_secs(1);
+            now + Duration::from_millis(if active { 16 } else { 80 })
+        }));
+        changed
+    }
+
     fn apply(&self) {
         let Some(action) = self.pending.take() else {
             return;
@@ -1320,46 +1361,13 @@ impl View for TerminalUi {
     fn paint(&self, b: Rect, c: &mut PaintContext<'_>) {
         self.core.content_bounds.set(Some(b));
         self.core.apply();
-        let panes = self.core.workspace.borrow().all();
-        let mut running = false;
-        for pane in &panes {
-            let mut session = pane.session.borrow_mut();
-            if session.poll() {
-                self.core.last_activity.set(Instant::now());
+        self.core.poll();
+        for pane in self.core.workspace.borrow().all() {
+            if pane.session.borrow_mut().buffer.take_title_changed()
+                && let Some(caption) = self.core.caption_bounds.get()
+            {
+                c.request_redraw_in_at(caption, Instant::now());
             }
-            if session.buffer.take_title_changed() {
-                if let Some(caption) = self.core.caption_bounds.get() {
-                    c.request_redraw_in_at(caption, Instant::now());
-                }
-            }
-            running |= session.needs_poll();
-            if session.buffer.take_bell() {
-                *self.core.notice.borrow_mut() = "Bell in a terminal session".into();
-            }
-        }
-        if running {
-            c.request_redraw_in_at(
-                b,
-                Instant::now()
-                    + Duration::from_millis(
-                        if self.core.last_activity.get().elapsed() < Duration::from_secs(1) {
-                            16
-                        } else {
-                            80
-                        },
-                    ),
-            );
-        }
-        #[cfg(target_os = "mochios")]
-        self.core.consent.borrow_mut().poll(
-            self.core.selected(),
-            self.core.focused.get()
-                && self.core.panel.get() == Panel::None
-                && !self.core.find.state.is_focused(),
-        );
-        #[cfg(target_os = "mochios")]
-        if let Some(message) = self.core.consent.borrow_mut().take_notice() {
-            *self.core.notice.borrow_mut() = message;
         }
         if self.core.panel.get() == Panel::Settings {
             Surface::app()
@@ -1840,6 +1848,24 @@ mod tests {
             result
         }
     }
+    #[test]
+    fn idle_poll_rearms_without_requesting_a_frame() {
+        let view = fixture();
+        let core = &view.core;
+        core.poll();
+        assert!(!core.poll());
+        assert!(core.next_poll.get().is_some());
+
+        let pane = core.selected().unwrap();
+        pane.session.borrow_mut().resize(91, 34);
+        assert!(core.poll());
+        assert!(!core.poll());
+
+        core.workspace.borrow_mut().tabs.clear();
+        assert!(!core.poll());
+        assert!(core.next_poll.get().is_none());
+    }
+
     #[test]
     fn japanese_command_search_keeps_english_aliases_and_shortcuts() {
         let v = fixture_in(Language::Japanese);
