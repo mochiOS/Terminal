@@ -33,7 +33,7 @@ impl App for TerminalApp {
     }
     fn window(&self) -> WindowOptions {
         WindowOptions::new(self.core.display_title())
-            .size(1040.0, 700.0)
+            .size_profile(appcore::viewkit::app::WindowProfile::Workspace)
             .resizable(true)
             .titlebar(self.core.titlebar())
     }
