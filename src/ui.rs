@@ -814,6 +814,7 @@ impl Core {
                     item_width: width,
                 }
                 .layout()
+                .height(Theme::current().tabs.height)
                 .width(width * w.tabs.len() as f32)
                 .flex_shrink(1.0),
             )
@@ -1294,7 +1295,16 @@ impl TerminalUi {
         let height = if self.core.panel.get() == Panel::Commands {
             (b.size.height - ui_size::PANEL_VERTICAL_INSET * 2.0).clamp(0.0, ui_size::PANEL_MAX_HEIGHT)
         } else {
-            ui_size::PANEL_MIN_HEIGHT.min((b.size.height - ui_size::PANEL_INSET * 2.0).max(0.0))
+            let height = if matches!(self.core.panel.get(), Panel::CloseTab | Panel::CloseWindow) {
+                let theme = Theme::current();
+                theme.dialog.padding * 2.0 + theme.spacing.medium * 2.0
+                    + theme.typography.title_small.line_height
+                    + theme.typography.body.line_height * 3.0
+                    + theme.layout.control_height
+            } else {
+                ui_size::PANEL_MIN_HEIGHT
+            };
+            height.min((b.size.height - ui_size::PANEL_INSET * 2.0).max(0.0))
         };
         let width = (b.size.width - ui_size::PANEL_INSET * 2.0).clamp(0.0, ui_size::PANEL_WIDTH);
         Rect::new(
