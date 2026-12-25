@@ -280,7 +280,7 @@ impl View for TerminalView {
                 std::mem::swap(&mut fg, &mut bg);
             }
             if cell.dim() {
-                fg = fg.with_alpha(150);
+                fg = fg.with_alpha(viewkit::theme::component_metrics::opacity::DIM_TEXT);
             }
             if marked(row, col) {
                 bg = if self.focused.get() {

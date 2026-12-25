@@ -1,3 +1,4 @@
+use viewkit::theme::component_metrics::editor as ui_size;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -90,7 +91,7 @@ impl Default for Settings {
             version: 1,
             profiles: vec![Profile::default()],
             default_profile: 0,
-            font_size: 13.0,
+            font_size: ui_size::FIXED_FONT,
             scrollback: 2000,
             palette: "System".into(),
             cursor: "Bar".into(),
@@ -114,7 +115,7 @@ impl Settings {
             p.validate()?;
         }
         if !self.font_size.is_finite()
-            || !(10.0..=32.0).contains(&self.font_size)
+            || !(ui_size::MIN_FONT..=ui_size::MAX_FONT).contains(&self.font_size)
             || !(100..=10000).contains(&self.scrollback)
         {
             return Err("Text size must be 10–32 px and scrollback 100–10,000 lines.".into());

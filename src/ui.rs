@@ -1,4 +1,5 @@
 //! Native terminal workspace chrome. PTYs, VT parsing and preferences live outside this module.
+use viewkit::theme::component_metrics::editor as ui_size;
 use crate::{
     settings::{self, Profile, Settings},
     workspace::Workspace,
@@ -530,9 +531,9 @@ impl Core {
                     let settings = self.workspace.borrow().settings.clone();
                     let mut s = settings.borrow_mut();
                     s.font_size = if change == 0 {
-                        13.0
+                        ui_size::FIXED_FONT
                     } else {
-                        (s.font_size + change as f32).clamp(10.0, 32.0)
+                        (s.font_size + change as f32).clamp(ui_size::MIN_FONT, ui_size::MAX_FONT)
                     };
                 }
                 Action::Commands => {
@@ -949,7 +950,7 @@ impl Core {
             .child(Text::styled(self.language.text("Settings", "設定"),TextRole::TitleSmall))
             .child(Text::caption(self.language.text("Save to apply appearance changes. Shell profiles and scrollback apply to new sessions.", "外観の変更は保存後に反映されます。プロファイルと履歴の設定は新しいセッションに適用されます。")))
             .child(SettingsSection::new(self.language.text("Appearance", "外観")).grouped()
-                .row(SettingsRow::new(self.language.text("Text size", "文字サイズ"),Slider::with_interaction(e.font.binding(),e.font_interaction.clone()).range(10.0..=32.0).step(1.0)).compact())
+                .row(SettingsRow::new(self.language.text("Text size", "文字サイズ"),Slider::with_interaction(e.font.binding(),e.font_interaction.clone()).range(ui_size::MIN_FONT..=ui_size::MAX_FONT).step(1.0)).compact())
                 .row(SettingsRow::new(self.language.text("Color scheme", "配色"),ChoiceView(e.palette.clone())).compact())
                 .row(SettingsRow::new(self.language.text("Cursor", "カーソル"),ChoiceView(e.cursor.clone())).compact())
                 .row(SettingsRow::new(self.language.text("Scrollback lines", "履歴に残す行数"),e.history.view.clone()).compact())
@@ -1291,11 +1292,11 @@ impl TerminalUi {
     }
     fn modal_bounds(&self, b: Rect) -> Rect {
         let height = if self.core.panel.get() == Panel::Commands {
-            (b.size.height - 48.0).clamp(0.0, 520.0)
+            (b.size.height - ui_size::PANEL_VERTICAL_INSET * 2.0).clamp(0.0, ui_size::PANEL_MAX_HEIGHT)
         } else {
-            240.0_f32.min((b.size.height - 32.0).max(0.0))
+            ui_size::PANEL_MIN_HEIGHT.min((b.size.height - ui_size::PANEL_INSET * 2.0).max(0.0))
         };
-        let width = (b.size.width - 32.0).clamp(0.0, 560.0);
+        let width = (b.size.width - ui_size::PANEL_INSET * 2.0).clamp(0.0, ui_size::PANEL_WIDTH);
         Rect::new(
             b.origin.x + (b.size.width - width) * 0.5,
             b.origin.y + (b.size.height - height) * 0.5,
@@ -1549,7 +1550,7 @@ impl View for TerminalUi {
                     .rem_euclid(count as isize) as usize;
                     self.core.palette_index.set(index);
                     let row = c.theme().layout.settings_row_height;
-                    let viewport = (self.modal_bounds(b).size.height - 180.0).max(row);
+                    let viewport = (self.modal_bounds(b).size.height - ui_size::PANEL_CHROME).max(row);
                     let offset = self.core.palette_scroll.offset_y();
                     if index as f32 * row < offset {
                         self.core.palette_scroll.set_offset(0.0, index as f32 * row);
