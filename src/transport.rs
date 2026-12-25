@@ -26,6 +26,19 @@ fn window(columns: usize, rows: usize) -> libc::winsize {
     }
 }
 impl Transport {
+    #[cfg(target_os = "linux")]
+    pub fn foreground(&self) -> Option<(std::path::PathBuf, String)> {
+        if self.exited {
+            return None;
+        }
+        let group = unsafe { libc::tcgetpgrp(self.master.as_ref()?.as_raw_fd()) };
+        let pid = if group > 0 { group } else { self.pid };
+        let base = std::path::PathBuf::from(format!("/proc/{pid}"));
+        let path = std::fs::read_link(base.join("cwd")).ok()?;
+        let name = std::fs::read_to_string(base.join("comm")).ok()?;
+        Some((path, name.trim().to_owned()))
+    }
+
     pub(crate) fn start(
         columns: usize,
         rows: usize,

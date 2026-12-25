@@ -64,6 +64,47 @@ impl TerminalSession {
     pub fn suppress_launch(&mut self) {
         self.attempted = true;
     }
+    pub fn window_title(&self) -> String {
+        let fallback = || {
+            let path = if self.profile.directory.is_empty() {
+                std::env::current_dir().unwrap_or_default()
+            } else {
+                self.profile.directory.clone().into()
+            };
+            let name = self
+                .profile
+                .program
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            (path, name)
+        };
+        #[cfg(target_os = "linux")]
+        let (path, name) = self
+            .transport
+            .as_ref()
+            .and_then(|t| t.foreground())
+            .unwrap_or_else(fallback);
+        #[cfg(not(target_os = "linux"))]
+        let (path, name) = fallback();
+        let dir = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let title = if !self.buffer.title().is_empty() && cfg!(not(target_os = "linux")) {
+            self.buffer.title().to_string()
+        } else if dir.is_empty() {
+            name
+        } else {
+            format!("{dir} — {name}")
+        };
+        title
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect()
+    }
     pub fn title(&self) -> String {
         if self.buffer.title().is_empty() {
             self.profile.name.clone()

@@ -190,30 +190,32 @@ impl Tree {
         }
     }
 }
-pub(crate) struct Tab {
-    pub id: u64,
+pub(crate) struct Workspace {
     pub root: Option<Tree>,
     pub active: u64,
-    pub name: Option<String>,
-}
-pub(crate) struct Workspace {
-    pub tabs: Vec<Tab>,
-    pub active: usize,
     pub zoomed: bool,
     next: u64,
     pub settings: Rc<RefCell<Settings>>,
 }
 impl Workspace {
+    #[cfg(test)]
     pub fn new(settings: Settings) -> Self {
+        let profile = settings.default_profile;
+        Self::with_profile(settings, profile)
+    }
+
+    pub fn with_profile(settings: Settings, index: usize) -> Self {
+        let profile = settings.profiles[index].clone();
         let mut workspace = Self {
-            tabs: vec![],
+            root: None,
             active: 0,
             zoomed: false,
             next: 1,
             settings: Rc::new(RefCell::new(settings)),
         };
-        let profile = workspace.settings.borrow().default_profile;
-        let _ = workspace.new_tab(profile);
+        let pane = workspace.pane(profile);
+        workspace.active = pane.id;
+        workspace.root = Some(Tree::Leaf(pane));
         workspace
     }
     fn pane(&mut self, profile: Profile) -> Rc<Pane> {
@@ -228,51 +230,17 @@ impl Workspace {
     }
     pub fn all(&self) -> Vec<Rc<Pane>> {
         let mut out = vec![];
-        for tab in &self.tabs {
-            if let Some(root) = &tab.root {
-                root.leaves(&mut out);
-            }
+        if let Some(root) = &self.root {
+            root.leaves(&mut out);
         }
         out
     }
     pub fn selected(&self) -> Option<Rc<Pane>> {
-        let id = self.tabs.get(self.active)?.active;
-        self.all().into_iter().find(|pane| pane.id == id)
-    }
-    pub fn new_tab(&mut self, profile: usize) -> Result<(), String> {
-        if self.all().len() >= MAX_SESSIONS || self.tabs.len() >= 12 {
-            return Err(
-                "Close a session before opening another (16 sessions / 12 tabs maximum).".into(),
-            );
-        }
-        let profile = self
-            .settings
-            .borrow()
-            .profiles
-            .get(profile)
-            .cloned()
-            .ok_or("Profile no longer exists")?;
-        profile.validate()?;
-        let pane = self.pane(profile);
-        let id = pane.id;
-        self.tabs.push(Tab {
-            id,
-            root: Some(Tree::Leaf(pane)),
-            active: id,
-            name: None,
-        });
-        self.active = self.tabs.len() - 1;
-        self.zoomed = false;
-        Ok(())
+        self.all().into_iter().find(|pane| pane.id == self.active)
     }
     pub fn split(&mut self, horizontal: bool) -> Result<(), String> {
-        let tab = self.tabs.get(self.active).ok_or("Open a tab first")?;
-        let mut leaves = vec![];
-        if let Some(root) = &tab.root {
-            root.leaves(&mut leaves);
-        }
-        if leaves.len() >= 8 || self.all().len() >= MAX_SESSIONS {
-            return Err("This workspace has reached its pane limit.".into());
+        if self.all().len() >= 8 {
+            return Err("This window has reached its pane limit.".into());
         }
         let profile = self
             .selected()
@@ -283,56 +251,29 @@ impl Workspace {
             .clone();
         let pane = self.pane(profile);
         let id = pane.id;
-        let tab = &mut self.tabs[self.active];
-        if let Some(root) = &mut tab.root {
-            root.split(tab.active, pane, horizontal);
+        if !self
+            .root
+            .as_mut()
+            .is_some_and(|root| root.split(self.active, pane, horizontal))
+        {
+            return Err("The selected pane has closed.".into());
         }
-        tab.active = id;
+        self.active = id;
         self.zoomed = false;
         Ok(())
     }
     pub fn close_pane(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            if let Some(root) = tab.root.take() {
-                tab.root = root.remove(tab.active);
-            }
-            if tab.root.is_none() {
-                self.tabs.remove(self.active);
-                self.active = self.active.min(self.tabs.len().saturating_sub(1));
-            } else {
-                let mut leaves = vec![];
-                tab.root.as_ref().unwrap().leaves(&mut leaves);
-                tab.active = leaves[0].id;
-            }
+        if self.all().len() <= 1 {
+            return;
         }
+        self.root = self.root.take().and_then(|root| root.remove(self.active));
+        self.active = self.all()[0].id;
         self.zoomed = false;
-    }
-    pub fn close_tab(&mut self) {
-        if !self.tabs.is_empty() {
-            self.tabs.remove(self.active);
-            self.active = self.active.min(self.tabs.len().saturating_sub(1));
-        }
-        self.zoomed = false;
-    }
-    pub fn close_tab_id(&mut self, id: u64) {
-        let active = self.tabs.get(self.active).map(|t| t.id);
-        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
-            self.tabs.remove(index);
-            self.active = active
-                .and_then(|id| self.tabs.iter().position(|t| t.id == id))
-                .unwrap_or(index.min(self.tabs.len().saturating_sub(1)));
-            self.zoomed = false;
-        }
     }
     pub fn focus_next(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            let mut panes = vec![];
-            if let Some(root) = &tab.root {
-                root.leaves(&mut panes);
-            }
-            if let Some(index) = panes.iter().position(|p| p.id == tab.active) {
-                tab.active = panes[(index + 1) % panes.len()].id;
-            }
+        let panes = self.all();
+        if let Some(index) = panes.iter().position(|p| p.id == self.active) {
+            self.active = panes[(index + 1) % panes.len()].id;
         }
     }
     pub fn frames(&self, b: Rect, gap: f32) -> Vec<(Rc<Pane>, Rect)> {
@@ -341,7 +282,7 @@ impl Workspace {
             if let Some(p) = self.selected() {
                 out.push((p, b));
             }
-        } else if let Some(root) = self.tabs.get(self.active).and_then(|tab| tab.root.as_ref()) {
+        } else if let Some(root) = self.root.as_ref() {
             root.frames(b, gap, &mut out);
         }
         out
@@ -351,7 +292,7 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
-    fn tabs_and_split_sessions_have_independent_ownership_and_collapse() {
+    fn split_sessions_have_independent_ownership_and_collapse() {
         let mut w = Workspace::new(Settings::default());
         let first = w.selected().unwrap().id;
         w.split(true).unwrap();
@@ -370,9 +311,7 @@ mod tests {
         w.focus_next();
         w.close_pane();
         assert_eq!(w.selected().unwrap().id, first);
-        w.new_tab(0).unwrap();
-        assert_eq!(w.tabs.len(), 2);
-        w.close_tab();
-        assert_eq!(w.tabs.len(), 1);
+        w.close_pane();
+        assert_eq!(w.all().len(), 1);
     }
 }
