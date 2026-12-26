@@ -421,6 +421,7 @@ impl Core {
         {
             return true;
         }
+        self.pending_paste.borrow_mut().take();
         self.panel.set(Panel::CloseWindow);
         false
     }
@@ -435,7 +436,7 @@ impl Core {
             changed |= session.poll();
             running |= session.needs_poll();
             if session.buffer.take_bell() {
-                *self.notice.borrow_mut() = "Bell in a terminal session".into();
+                *self.notice.borrow_mut() = self.language.text("Bell in a terminal session", "ターミナルでベルが鳴りました。").into();
                 changed = true;
             }
         }
@@ -505,17 +506,10 @@ impl Core {
                 Action::Confirm => {
                     match self.panel.get() {
                         Panel::Paste => {
+                            // The confirmation is consumed even if the PTY has gone away.
+                            self.panel.set(Panel::None);
                             if let Some((id, text)) = self.pending_paste.borrow_mut().take() {
-                                let pane = self
-                                    .workspace
-                                    .borrow()
-                                    .all()
-                                    .into_iter()
-                                    .find(|p| p.id == id)
-                                    .ok_or("The target session was closed")?;
-                                if !pane.session.borrow_mut().paste(&text) {
-                                    return Err("Paste was not accepted by the session".into());
-                                }
+                                self.paste_into(id, &text)?;
                             }
                         }
                         Panel::ClosePane => self.workspace.borrow_mut().close_pane(),
@@ -548,9 +542,9 @@ impl Core {
                             .find(&self.find.state.value(), previous);
                         pane.view.highlight.set(found);
                         *self.notice.borrow_mut() = if found.is_some() {
-                            "Match found in scrollback".into()
+                            self.language.text("Match found in scrollback", "履歴に一致する文字列があります。").into()
                         } else {
-                            "No matching text".into()
+                            self.language.text("No matching text", "一致する文字列がありません。").into()
                         };
                     }
                 }
@@ -562,7 +556,7 @@ impl Core {
                 }
                 Action::Paste => {
                     let text = viewkit::platform::clipboard::text()
-                        .ok_or("No text is available in the session clipboard.")?;
+                        .ok_or(self.language.text("No text is available in the session clipboard.", "クリップボードにテキストがありません。"))?;
                     self.prepare_paste(text)?;
                 }
                 Action::SelectAll => {
@@ -618,7 +612,7 @@ impl Core {
                     self.editor.borrow_mut().take();
                     self.panel.set(Panel::None);
                     *self.notice.borrow_mut() =
-                        "Settings saved. Profiles and scrollback limits apply to new sessions."
+                        self.language.text("Settings saved. Profiles and scrollback limits apply to new sessions.", "設定を保存しました。プロファイルと履歴の上限は次のセッションから適用されます。")
                             .into();
                 }
                 Action::EditProfile(index) => {
@@ -675,22 +669,41 @@ impl Core {
             *self.notice.borrow_mut() = error;
         }
     }
-    fn prepare_paste(&self, text: String) -> Result<(), String> {
-        self.panel.set(Panel::None);
-        if let Some(p) = self.selected() {
-            if text.len() > 60_000 {
-                return Err(
-                    "Paste is limited to 60,000 bytes. Use a file for larger input.".into(),
-                );
-            }
-            if text.contains(['\n', '\r']) {
-                self.pending_paste.replace(Some((p.id, text)));
-                self.panel.set(Panel::Paste);
-            } else if !p.session.borrow_mut().paste(&text) {
-                return Err("Paste was not accepted by the session.".into());
-            }
+    fn paste_into(&self, id: u64, text: &str) -> Result<(), String> {
+        let pane = self.selected().filter(|pane| pane.id == id).ok_or_else(|| {
+            self.language.text(
+                "The original pane is no longer active. Nothing was pasted.",
+                "貼り付け先のペインが変わったため、貼り付けを中止しました。",
+            )
+        })?;
+        if !pane.session.borrow_mut().paste(text) {
+            return Err(self.language.text(
+                "The session could not accept the paste.",
+                "セッションに貼り付けられませんでした。",
+            ).into());
         }
+        self.notice.borrow_mut().clear();
         Ok(())
+    }
+
+    fn prepare_paste(&self, text: String) -> Result<(), String> {
+        self.pending_paste.borrow_mut().take();
+        self.panel.set(Panel::None);
+        if text.len() > crate::session::MAX_PASTE_BYTES {
+            return Err(self.language.text(
+                "Paste is limited to 60,000 bytes. Use a file for larger input.",
+                "一度に貼り付けられるのは60,000バイトまでです。大きな内容はファイルを使ってください。",
+            ).into());
+        }
+        let pane = self.selected().ok_or_else(|| {
+            self.language.text("No active pane.", "貼り付け先のペインがありません。")
+        })?;
+        if text.contains(['\n', '\r']) {
+            self.pending_paste.replace(Some((pane.id, text)));
+            self.panel.set(Panel::Paste);
+            return Ok(());
+        }
+        self.paste_into(pane.id, &text)
     }
     fn filtered_commands(&self) -> Vec<(Action, String, String)> {
         let query = self.palette_query.state.value().to_lowercase();
@@ -1752,6 +1765,30 @@ mod tests {
         c.apply();
         assert!(c.pending_paste.borrow().is_none());
         assert!(c.prepare_paste("x".repeat(60001)).is_err());
+    }
+
+    #[test]
+    fn a_closed_paste_target_dismisses_the_dialog_without_retargeting() {
+        let ui = fixture_in(Language::Japanese);
+        let core = &ui.core;
+        core.workspace.borrow_mut().split(true).unwrap();
+        core.prepare_paste("echo one\necho two".into()).unwrap();
+        core.workspace.borrow_mut().close_pane();
+        core.queue(Action::Confirm);
+        core.apply();
+        assert!(core.panel.get() == Panel::None);
+        assert!(core.pending_paste.borrow().is_none());
+        assert!(core.notice.borrow().contains("中止"));
+    }
+
+    #[test]
+    fn requesting_close_discards_the_pending_clipboard_contents() {
+        let ui = fixture();
+        let core = &ui.core;
+        core.prepare_paste("echo x\n".into()).unwrap();
+        assert!(!core.request_close());
+        assert!(core.pending_paste.borrow().is_none());
+        assert!(core.panel.get() == Panel::CloseWindow);
     }
 
     #[test]

@@ -190,9 +190,6 @@ impl TerminalSession {
         self.send(&input::text(text))
     }
     pub fn paste(&mut self, text: &str) -> bool {
-        if text.len() > 60_000 {
-            return false;
-        }
         let Some(bytes) = paste_bytes(text, self.buffer.screen().bracketed_paste()) else {
             return false;
         };
@@ -288,8 +285,10 @@ impl TerminalSession {
     }
 }
 
+pub(crate) const MAX_PASTE_BYTES: usize = 60_000;
+
 fn paste_bytes(text: &str, bracketed: bool) -> Option<Vec<u8>> {
-    if text.len() > 60_000 {
+    if text.len() > MAX_PASTE_BYTES {
         return None;
     }
     // Do not allow a paste to inject a bracketed-paste terminator or arbitrary ESC controls.
