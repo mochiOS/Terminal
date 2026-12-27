@@ -140,20 +140,34 @@ impl Settings {
         {
             return base.join("mochios/terminal/settings.toml");
         }
-        let user: String = std::env::var("USER")
-            .unwrap_or_else(|_| "default".into())
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || "_.-".contains(*c))
-            .take(80)
-            .collect();
-        PathBuf::from("/var/config/applications/org.mochios.terminal/users")
-            .join(if user.is_empty() { "default" } else { &user })
-            .join("settings.toml")
+        let Some(user) = std::env::var("USER").ok().filter(|name| {
+            !name.is_empty() && name != "." && name != ".." && name.len() <= 80
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        }) else {
+            return PathBuf::new();
+        };
+        PathBuf::from("/libraries/users").join(user).join("org.mochios.terminal/settings.toml")
+    }
+
+    fn open_settings() -> io::Result<fs::File> {
+        let path = Self::path();
+        #[cfg(target_os = "mochios")]
+        if let Some(user) = path.ancestors().nth(2).and_then(std::path::Path::file_name) {
+            // Existing installations and the development autorun profile.
+            match fs::File::open(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return fs::File::open(PathBuf::from("/var/config/applications/org.mochios.terminal/users")
+                        .join(user).join("settings.toml"));
+                }
+                other => return other,
+            }
+        }
+        fs::File::open(path)
     }
     pub fn load() -> (Self, Option<String>) {
         match (|| -> io::Result<String> {
             let mut text = String::new();
-            fs::File::open(Self::path())?
+            Self::open_settings()?
                 .take(1_048_577)
                 .read_to_string(&mut text)?;
             if text.len() > 1_048_576 {

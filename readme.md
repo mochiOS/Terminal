@@ -74,7 +74,7 @@ Settings are private UTF-8 TOML, validated on load and written with create-new,
 0600 permissions and atomic replacement. Invalid settings produce a visible
 notice and defaults without overwriting the file. Paths:
 
-- mochiOS: `/var/config/applications/org.mochios.terminal/users/<USER>/settings.toml`
+- mochiOS: `/libraries/users/<USER>/org.mochios.terminal/settings.toml` (falls back to `/var/config/applications/org.mochios.terminal/users/<USER>/settings.toml` on first read)
 - Linux desktop preview: `$MOCHIOS_PREVIEW_CONFIG_ROOT/terminal/settings.toml`
 - Standalone Linux: `$XDG_CONFIG_HOME/mochios/terminal/settings.toml`, falling back
   to `$HOME/.config/mochios/terminal/settings.toml`
