@@ -92,21 +92,15 @@ impl App for TerminalApp {
             .is_some_and(|core| core.poll())
     }
     fn close_requested(&mut self) -> bool {
-        self.windows
-            .borrow()
-            .values()
-            .all(|core| core.request_close())
+        for core in self.windows.borrow().values() {
+            core.prepare_close();
+        }
+        true
     }
     fn close_requested_for_window(&mut self, window: WindowId) -> bool {
-        if self
-            .windows
-            .borrow()
-            .get(&window)
-            .is_some_and(|core| !core.request_close())
-        {
-            return false;
+        if let Some(core) = self.windows.borrow_mut().remove(&window) {
+            core.prepare_close();
         }
-        self.windows.borrow_mut().remove(&window);
         true
     }
 }

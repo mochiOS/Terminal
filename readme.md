@@ -25,7 +25,8 @@ builds the native application.
   Paste input is limited to 60,000 bytes, never silently truncated, and strips
   control characters other than tabs and line breaks. Bracketed paste is used
   when the application requests it.
-- Closing running sessions requires confirmation by default. Completed sessions
+- Closing a window ends its sessions immediately. Closing an individual split
+  pane with a running session asks for confirmation by default. Completed sessions
   remain readable and report their exit code or signal. Output is drained before
   the completion message appears.
 
@@ -34,7 +35,7 @@ builds the native application.
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+Shift+T | New default-profile tab |
-| Ctrl+Shift+W | Close active tab |
+| Ctrl+Shift+W | Close the active split pane or the last pane’s window |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+F6 | Move keyboard focus between the shell and the tab strip |
 | Tab | Move focus through the tab strip controls |
@@ -58,7 +59,7 @@ input. The developer shortcuts above are reserved by the workspace.
 ## Settings and profiles
 
 Settings contains text size (10–32 px), System/Light/Dark terminal colors, cursor
-shape, scrollback (100–10,000 lines), copy-on-selection and close confirmation.
+shape, scrollback (100–10,000 lines), copy-on-selection and split-pane close confirmation.
 Save applies appearance changes; Cancel discards edits. Profile and history-limit
 changes apply to new sessions. Text zoom changes the current workspace until a
 settings save. Terminal color choices do not change application chrome or OS

@@ -48,7 +48,6 @@ enum Panel {
     Commands,
     Settings,
     ClosePane,
-    CloseWindow,
     Paste,
 }
 #[derive(Clone)]
@@ -266,7 +265,6 @@ pub(crate) struct Core {
     drag: RefCell<Option<(Vec<bool>, bool, Rect)>>,
     pub next_poll: Cell<Option<Instant>>,
     last_activity: Cell<Instant>,
-    pub exit_confirmed: Cell<bool>,
     focused: Cell<bool>,
     next_context: Cell<u64>,
 }
@@ -336,7 +334,6 @@ impl Core {
             drag: RefCell::new(None),
             next_poll: Cell::new(None),
             last_activity: Cell::new(Instant::now()),
-            exit_confirmed: Cell::new(false),
             focused: Cell::new(true),
             next_context: Cell::new(0x5445_0000),
         })
@@ -407,23 +404,11 @@ impl Core {
     pub fn queue(&self, a: Action) {
         self.pending.set(Some(a));
     }
-    pub fn request_close(&self) -> bool {
+    pub fn prepare_close(&self) {
         #[cfg(target_os = "mochios")]
         self.consent.borrow_mut().withdraw();
-        if self.exit_confirmed.get()
-            || !self.workspace.borrow().settings.borrow().confirm_close
-            || !self
-                .workspace
-                .borrow()
-                .all()
-                .iter()
-                .any(|p| p.session.borrow().running())
-        {
-            return true;
-        }
         self.pending_paste.borrow_mut().take();
-        self.panel.set(Panel::CloseWindow);
-        false
+        self.panel.set(Panel::None);
     }
     fn selected(&self) -> Option<Rc<crate::workspace::Pane>> {
         self.workspace.borrow().selected()
@@ -513,10 +498,6 @@ impl Core {
                             }
                         }
                         Panel::ClosePane => self.workspace.borrow_mut().close_pane(),
-                        Panel::CloseWindow => {
-                            self.exit_confirmed.set(true);
-                            viewkit::request_close_window(self.window);
-                        }
                         _ => {}
                     }
                     self.panel.set(Panel::None);
@@ -893,7 +874,7 @@ impl Core {
                 .row(SettingsRow::new(self.language.text("Cursor", "カーソル"),ChoiceView(e.cursor.clone())).compact())
                 .row(SettingsRow::new(self.language.text("Scrollback lines", "履歴に残す行数"),e.history.view.clone()).compact())
                 .row(SettingsRow::new(self.language.text("Copy on selection", "選択時にコピー"),Switch::with_interaction(e.copy.binding(),e.copy_interaction.clone())).compact())
-                .row(SettingsRow::new(self.language.text("Confirm closing running sessions", "実行中のセッションを閉じる前に確認する"),Switch::with_interaction(e.confirm.binding(),e.confirm_interaction.clone())).compact()))
+                .row(SettingsRow::new(self.language.text("Confirm closing a running split pane", "実行中の分割ペインを閉じる前に確認する"),Switch::with_interaction(e.confirm.binding(),e.confirm_interaction.clone())).compact()))
             .child(SettingsSection::new(self.language.text("Profiles", "プロファイル")).grouped()
                 .row(SettingsRow::new(self.language.text("Edit profile", "プロファイルを編集"),picker).compact())
                 .row(SettingsRow::new(self.language.text("Name", "名前"),e.name.view.clone().layout().width(Theme::current().layout.form_width * 0.6)).compact())
@@ -1031,8 +1012,10 @@ impl Core {
                 .child(Text::body(self.language.text("This text contains line breaks and may run commands immediately in your shell. Paste only text you trust.", "改行を含むため、貼り付けるとシェルでコマンドがすぐに実行される可能性があります。信頼できる内容だけを貼り付けてください。")))
                 .child(HStack::new().gap(StackGap::Small).child(self.button(self.language.text("Cancel", "キャンセル"),Action::Cancel)).child(self.button(self.language.text("Paste", "貼り付け"),Action::Confirm)));
         } else {
-            content=content.child(Text::styled(if panel==Panel::CloseWindow {self.language.text("Close this window?", "このウィンドウを閉じますか？")} else {self.language.text("Close this pane?", "このペインを閉じますか？")},TextRole::TitleSmall)).child(Text::body(if panel==Panel::CloseWindow {self.language.text("This will end all sessions in this window. Other windows will stay open.", "このウィンドウのセッションをすべて終了します。他のウィンドウは開いたままになります。")} else {self.language.text("The process running in this pane will be terminated. Terminal output is not restored after closing.", "このペインで実行中の処理が終了します。閉じた後に出力を復元することはできません。")}))
-            .child(HStack::new().gap(StackGap::Small).child(self.button(self.language.text("Cancel", "キャンセル"),Action::Cancel)).child(self.button(self.language.text("Close", "閉じる"),Action::Confirm).style(ButtonStyle::Danger)));
+            content = content
+                .child(Text::styled(self.language.text("Close this pane?", "このペインを閉じますか？"), TextRole::TitleSmall))
+                .child(Text::body(self.language.text("The process running in this pane will be terminated. Terminal output is not restored after closing.", "このペインで実行中の処理が終了します。閉じた後に出力を復元することはできません。")))
+                .child(HStack::new().gap(StackGap::Small).child(self.button(self.language.text("Cancel", "キャンセル"),Action::Cancel)).child(self.button(self.language.text("Close", "閉じる"),Action::Confirm).style(ButtonStyle::Danger)));
         }
         Dialog::new()
             .accessibility_label(if panel == Panel::Commands {
@@ -1099,7 +1082,7 @@ impl TerminalUi {
             (b.size.height - ui_size::PANEL_VERTICAL_INSET * 2.0)
                 .clamp(0.0, ui_size::PANEL_MAX_HEIGHT)
         } else {
-            let height = if matches!(self.core.panel.get(), Panel::ClosePane | Panel::CloseWindow) {
+            let height = if matches!(self.core.panel.get(), Panel::ClosePane) {
                 let theme = Theme::current();
                 theme.dialog.padding * 2.0
                     + theme.spacing.medium * 2.0
@@ -1609,8 +1592,6 @@ mod tests {
         );
         second.workspace.borrow_mut().split(false).unwrap();
         assert_eq!(first.workspace.borrow().all().len(), 1);
-        assert!(!app.close_requested_for_window(id));
-        second.exit_confirmed.set(true);
         assert!(app.close_requested_for_window(id));
         assert_eq!(app.windows.borrow().len(), 1);
         assert!(Rc::ptr_eq(&app.core(WindowId::PRIMARY), &first));
@@ -1786,9 +1767,9 @@ mod tests {
         let ui = fixture();
         let core = &ui.core;
         core.prepare_paste("echo x\n".into()).unwrap();
-        assert!(!core.request_close());
+        core.prepare_close();
         assert!(core.pending_paste.borrow().is_none());
-        assert!(core.panel.get() == Panel::CloseWindow);
+        assert!(core.panel.get() == Panel::None);
     }
 
     #[test]
