@@ -289,6 +289,8 @@ impl Presenter {
         let question = self.question.as_ref()?;
         let offer = question::decode(&question.bytes).unwrap();
         if let Some(admin) = offer.administrator {
+            let username = question.username.clone();
+            let password = question.password.clone();
             return Some(ContentArea::pane(
                 VStack::new()
                     .gap(StackGap::Large)
@@ -303,17 +305,25 @@ impl Presenter {
                     )
                     .child(
                         TextField::with_interaction(question.username.clone())
-                            .placeholder("Administrator account"),
+                            .placeholder("Administrator account")
+                            .on_submit(move || {
+                                if !username.value().trim().is_empty() {
+                                    username.set_focused(false);
+                                    password.set_focused(true);
+                                }
+                            }),
                     )
                     .child(
                         TextField::with_interaction(question.password.clone())
                             .placeholder("Password")
                             .secure(true),
                     )
-                    .child(Text::body(if question.armed {
-                        "Enter authenticates. Escape cancels."
-                    } else {
+                    .child(Text::body(if !question.armed {
                         "Waiting for protected display and released keys…"
+                    } else if question.username.is_focused() {
+                        "Enter moves to the password. Escape cancels."
+                    } else {
+                        "Enter authenticates. Escape cancels."
                     })),
             ));
         }
@@ -390,6 +400,9 @@ impl Presenter {
         if self.question.is_none() {
             return false;
         }
+        // Account Enter may move focus during dispatch. It must never also
+        // authenticate, even if the key repeats before release.
+        let editing_name = self.question.as_ref().unwrap().username.is_focused();
         if let Some(content) = self.content() {
             content.handle_event(bounds, event, context);
         }
@@ -411,7 +424,18 @@ impl Presenter {
                     && self.question.as_ref().unwrap().armed
                 {
                     let question = self.question.as_ref().unwrap();
+                    if editing_name {
+                        self.release_after_decision = Some(*key);
+                        context.request_redraw_in(bounds);
+                        return true;
+                    }
                     let name = question.username.value();
+                    if name.trim().is_empty() {
+                        question.password.set_focused(false);
+                        question.username.set_focused(true);
+                        context.request_redraw_in(bounds);
+                        return true;
+                    }
                     let password = Zeroizing::new(question.password.value());
                     let mut bytes = Zeroizing::new([0; administrator::MAX_CREDENTIAL_BYTES]);
                     if let Ok(length) = administrator::encode_credentials(
