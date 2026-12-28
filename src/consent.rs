@@ -402,9 +402,15 @@ impl Presenter {
         }
         // Account Enter may move focus during dispatch. It must never also
         // authenticate, even if the key repeats before release.
-        let editing_name = self.question.as_ref().unwrap().username.is_focused();
+        let question = self.question.as_ref().unwrap();
+        let editing_name = question.username.is_focused();
+        let previous = editing_name.then(|| question.username.value());
         if let Some(content) = self.content() {
             content.handle_event(bounds, event, context);
+        }
+        if previous.is_some_and(|name| name != question.username.value()) {
+            question.password.clear();
+            context.request_redraw_in(bounds);
         }
         if question::decode(&self.question.as_ref().unwrap().bytes)
             .unwrap()
