@@ -29,7 +29,7 @@ struct Question {
     bytes: Vec<u8>,
     correlation: Correlation,
     armed: bool,
-    submit_hint: Option<&'static str>,
+    submit_hint: Option<(&'static str, &'static str)>,
     selected: Option<Choice>,
     scroll: ScrollState,
     login: Option<crate::protected::Login>,
@@ -355,11 +355,13 @@ impl Presenter {
                     } else {
                         format!("{} ({}): _", language.text("Password", "パスワード"), login.name)
                     };
-                    let hint = question.submit_hint.unwrap_or(if login.editing_name {
+                    let hint = if let Some((english, japanese)) = question.submit_hint {
+                        language.text(english, japanese)
+                    } else if login.editing_name {
                         language.text("Enter: next   Ctrl+C: cancel", "Enter: 次へ   Ctrl+C: 中止")
                     } else {
                         language.text("Tab: change account   Ctrl+C: cancel", "Tab: アカウント変更   Ctrl+C: 中止")
-                    });
+                    };
                     question.visible.set(owner.pane.view.paint_protected(
                         bounds,
                         status_top,
@@ -449,8 +451,10 @@ impl Presenter {
                         return true;
                     }
                     if !login.insert(text) {
-                        question.submit_hint =
-                            Some("Invalid input or line too long. Ctrl+U: clear");
+                        question.submit_hint = Some((
+                            "Invalid input or line too long. Ctrl+U: clear",
+                            "入力できない文字があるか、文字数が多すぎます。Ctrl+U で消去",
+                        ));
                     }
                     return true;
                 }
@@ -505,9 +509,10 @@ impl Presenter {
                             Err(reason) if retryable(reason) => {
                                 // Only a fresh physical key press can confirm a retry.
                                 self.release_after_decision = Some(*key);
-                                self.question.as_mut().unwrap().submit_hint = Some(
+                                self.question.as_mut().unwrap().submit_hint = Some((
                                     "Release all keys, then press Enter again. Escape cancels.",
-                                );
+                                    "すべてのキーを離し、もう一度 Enter を押してください。Esc で中止",
+                                ));
                             }
                             _ => {
                                 let correlation = self.question.as_ref().unwrap().correlation;
@@ -520,8 +525,10 @@ impl Presenter {
                         }
                     } else {
                         self.release_after_decision = Some(*key);
-                        self.question.as_mut().unwrap().submit_hint =
-                            Some("Check the account name and password length. Escape cancels.");
+                        self.question.as_mut().unwrap().submit_hint = Some((
+                            "Check the account name and password length. Escape cancels.",
+                            "ユーザー名とパスワードの長さを確認してください。Esc で中止",
+                        ));
                     }
                 }
             }
