@@ -1181,6 +1181,17 @@ impl View for TerminalUi {
         if self.core.consent.borrow().paint(frames.body, c) {
             return;
         }
+        #[cfg(target_os = "mochios")]
+        let protected = self.core.consent.borrow().login_active();
+        #[cfg(not(target_os = "mochios"))]
+        let protected = false;
+        // Overlay the indicator so authentication does not resize the PTY.
+        let status_bounds = if protected && frames.status.size.height == 0.0 {
+            let height = c.theme.layout.status_bar_height.min(b.size.height.max(0.0));
+            Rect::new(b.origin.x, b.origin.y + b.size.height - height, b.size.width, height)
+        } else {
+            frames.status
+        };
         let w = self.core.workspace.borrow();
         let active = Some(w.active);
         let pane_frames = w.frames(frames.body, c.theme.spacing.extra_small);
@@ -1220,7 +1231,7 @@ impl View for TerminalUi {
             }
             let terminal = Self::terminal_bounds(frame, split, c.theme);
             #[cfg(target_os = "mochios")]
-            if self.core.consent.borrow().paint_login(&pane, terminal, c) {
+            if self.core.consent.borrow().paint_login(&pane, terminal, status_bounds.origin.y, c) {
                 continue;
             }
             Surface::pane()
@@ -1229,10 +1240,6 @@ impl View for TerminalUi {
                 .paint(terminal, c);
         }
         drop(w);
-        #[cfg(target_os = "mochios")]
-        let protected = self.core.consent.borrow().login_active();
-        #[cfg(not(target_os = "mochios"))]
-        let protected = false;
         let status = if protected {
             self.core.language.text(
                 "Protected input · Password hidden · Ctrl+C to cancel",
@@ -1264,7 +1271,7 @@ impl View for TerminalUi {
                 Padding::symmetric(c.theme.spacing.large, 0.0)
                     .content(Text::caption(status).single_line(true)),
             )
-            .paint(frames.status, c);
+            .paint(status_bounds, c);
         if self.core.panel.get() != Panel::None {
             Rectangle::new()
                 .color(RectangleColor::Custom(c.theme.shell.scrim))

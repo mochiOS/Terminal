@@ -322,6 +322,7 @@ impl Presenter {
         &self,
         pane: &Rc<Pane>,
         bounds: Rect,
+        status_top: f32,
         context: &mut viewkit::view::PaintContext<'_>,
     ) -> bool {
         if let Some(question) = &self.question {
@@ -344,6 +345,7 @@ impl Presenter {
                         .unwrap_or("Tab: change account   Ctrl+C: cancel");
                     question.visible.set(owner.pane.view.paint_protected(
                         bounds,
+                        status_top,
                         context,
                         &format!("{}   [{}]", description, offer.offer.package),
                         &prompt,

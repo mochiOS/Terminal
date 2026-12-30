@@ -62,6 +62,7 @@ impl TerminalView {
     pub(crate) fn paint_protected(
         &self,
         bounds: Rect,
+        status_top: f32,
         c: &mut PaintContext<'_>,
         description: &str,
         prompt: &str,
@@ -76,7 +77,8 @@ impl TerminalView {
         let settings = self.settings.borrow();
         let theme = terminal_palette(&settings.palette, *c.theme);
         let cursor = self.session.borrow().buffer.screen().cursor_position().0;
-        let rows = usize::from(grid.rows);
+        let visible_rows = ((status_top - grid.bounds.origin.y) / grid.height).floor() as usize;
+        let rows = usize::from(grid.rows).min(visible_rows);
         let cols = usize::from(grid.cols);
         let mut lines = Vec::new();
         let mut line = String::new();
