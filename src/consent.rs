@@ -29,6 +29,7 @@ struct Question {
     bytes: Vec<u8>,
     correlation: Correlation,
     armed: bool,
+    submit_hint: Option<&'static str>,
     selected: Option<Choice>,
     scroll: ScrollState,
     username: TextFieldInteractionState,
@@ -250,6 +251,7 @@ impl Presenter {
                         bytes: bytes[..length].to_vec(),
                         correlation,
                         armed: false,
+                        submit_hint: None,
                         selected: None,
                         scroll: ScrollState::new(),
                         username,
@@ -320,6 +322,8 @@ impl Presenter {
                     )
                     .child(Text::body(if !question.armed {
                         "Waiting for protected display and released keys…"
+                    } else if let Some(hint) = question.submit_hint {
+                        hint
                     } else if question.username.is_focused() {
                         "Enter moves to the password. Escape cancels."
                     } else {
@@ -400,6 +404,9 @@ impl Presenter {
         if self.question.is_none() {
             return false;
         }
+        if matches!(event, ViewEvent::KeyPressed { .. } | ViewEvent::TextInput { .. }) {
+            self.question.as_mut().unwrap().submit_hint = None;
+        }
         // Account Enter may move focus during dispatch. It must never also
         // authenticate, even if the key repeats before release.
         let question = self.question.as_ref().unwrap();
@@ -457,7 +464,12 @@ impl Presenter {
                                 self.release_after_decision = Some(*key);
                                 self.clear_question();
                             }
-                            Err(reason) if retryable(reason) => {}
+                            Err(reason) if retryable(reason) => {
+                                // Only a fresh physical key press can confirm a retry.
+                                self.release_after_decision = Some(*key);
+                                self.question.as_mut().unwrap().submit_hint =
+                                    Some("Release all keys, then press Enter again. Escape cancels.");
+                            }
                             _ => {
                                 let correlation = self.question.as_ref().unwrap().correlation;
                                 let _ = self.command(correlation, wire::Action::Dismissed);
@@ -467,6 +479,10 @@ impl Presenter {
                                 self.clear_question();
                             }
                         }
+                    } else {
+                        self.release_after_decision = Some(*key);
+                        self.question.as_mut().unwrap().submit_hint =
+                            Some("Check the account name and password length. Escape cancels.");
                     }
                 }
             }
