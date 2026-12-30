@@ -1182,11 +1182,11 @@ impl View for TerminalUi {
             return;
         }
         #[cfg(target_os = "mochios")]
-        let protected = self.core.consent.borrow().login_active();
+        let login_status = self.core.consent.borrow().login_status(self.core.language);
         #[cfg(not(target_os = "mochios"))]
-        let protected = false;
+        let login_status: Option<&str> = None;
         // Overlay the indicator so authentication does not resize the PTY.
-        let status_bounds = if protected && frames.status.size.height == 0.0 {
+        let status_bounds = if login_status.is_some() && frames.status.size.height == 0.0 {
             let height = c.theme.layout.status_bar_height.min(b.size.height.max(0.0));
             Rect::new(b.origin.x, b.origin.y + b.size.height - height, b.size.width, height)
         } else {
@@ -1231,7 +1231,7 @@ impl View for TerminalUi {
             }
             let terminal = Self::terminal_bounds(frame, split, c.theme);
             #[cfg(target_os = "mochios")]
-            if self.core.consent.borrow().paint_login(&pane, terminal, status_bounds.origin.y, c) {
+            if self.core.consent.borrow().paint_login(&pane, self.core.language, terminal, status_bounds.origin.y, c) {
                 continue;
             }
             Surface::pane()
@@ -1240,11 +1240,8 @@ impl View for TerminalUi {
                 .paint(terminal, c);
         }
         drop(w);
-        let status = if protected {
-            self.core.language.text(
-                "Protected input · Password hidden · Ctrl+C to cancel",
-                "保護された入力 · パスワードは表示されません · Ctrl+C でキャンセル",
-            ).to_owned()
+        let status = if let Some(label) = login_status {
+            label.to_owned()
         } else if !self.core.notice.borrow().is_empty() {
             self.core.notice.borrow().clone()
         } else if self.core.find_visible.get() {

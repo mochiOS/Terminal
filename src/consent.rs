@@ -315,12 +315,27 @@ impl Presenter {
                 .child(Text::body(status)),
         ))
     }
-    pub fn login_active(&self) -> bool {
-        self.question.as_ref().is_some_and(|q| q.login.is_some())
+    pub fn login_status(&self, language: appcore::localization::Language) -> Option<&'static str> {
+        let question = self.question.as_ref()?;
+        let login = question.login.as_ref()?;
+        Some(if !question.armed {
+            language.text("Waiting for protected input", "保護された入力を準備しています")
+        } else if login.editing_name {
+            language.text(
+                "Administrator username · Visible input · Enter to continue",
+                "管理者のユーザー名を入力してください · 入力内容は表示されます · Enter で次へ",
+            )
+        } else {
+            language.text(
+                "Protected input · Password hidden · Ctrl+C to cancel",
+                "保護された入力 · パスワードは表示されません · Ctrl+C でキャンセル",
+            )
+        })
     }
     pub fn paint_login(
         &self,
         pane: &Rc<Pane>,
+        language: appcore::localization::Language,
         bounds: Rect,
         status_top: f32,
         context: &mut viewkit::view::PaintContext<'_>,
@@ -336,13 +351,15 @@ impl Presenter {
                     let prompt = if !question.armed {
                         "Waiting for protected input...".to_owned()
                     } else if login.editing_name {
-                        format!("Administrator: {}_", login.name)
+                        format!("{}: {}_", language.text("Admin username", "管理者ユーザー名"), login.name)
                     } else {
-                        format!("Password for {}: _", login.name)
+                        format!("{} ({}): _", language.text("Password", "パスワード"), login.name)
                     };
-                    let hint = question
-                        .submit_hint
-                        .unwrap_or("Tab: change account   Ctrl+C: cancel");
+                    let hint = question.submit_hint.unwrap_or(if login.editing_name {
+                        language.text("Enter: next   Ctrl+C: cancel", "Enter: 次へ   Ctrl+C: 中止")
+                    } else {
+                        language.text("Tab: change account   Ctrl+C: cancel", "Tab: アカウント変更   Ctrl+C: 中止")
+                    });
                     question.visible.set(owner.pane.view.paint_protected(
                         bounds,
                         status_top,
