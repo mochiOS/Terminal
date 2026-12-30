@@ -1219,13 +1219,26 @@ impl View for TerminalUi {
                 );
             }
             let terminal = Self::terminal_bounds(frame, split, c.theme);
+            #[cfg(target_os = "mochios")]
+            if self.core.consent.borrow().paint_login(&pane, terminal, c) {
+                continue;
+            }
             Surface::pane()
                 .in_container(b)
                 .content(pane.view.clone())
                 .paint(terminal, c);
         }
         drop(w);
-        let status = if !self.core.notice.borrow().is_empty() {
+        #[cfg(target_os = "mochios")]
+        let protected = self.core.consent.borrow().login_active();
+        #[cfg(not(target_os = "mochios"))]
+        let protected = false;
+        let status = if protected {
+            self.core.language.text(
+                "Protected input · Password hidden · Ctrl+C to cancel",
+                "保護された入力 · パスワードは表示されません · Ctrl+C でキャンセル",
+            ).to_owned()
+        } else if !self.core.notice.borrow().is_empty() {
             self.core.notice.borrow().clone()
         } else if self.core.find_visible.get() {
             "Enter: search · Shift+Enter: previous · Esc: close find".into()

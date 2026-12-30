@@ -32,13 +32,9 @@ struct Question {
     submit_hint: Option<&'static str>,
     selected: Option<Choice>,
     scroll: ScrollState,
-    username: TextFieldInteractionState,
-    password: TextFieldInteractionState,
-}
-impl Drop for Question {
-    fn drop(&mut self) {
-        self.password.clear();
-    }
+    login: Option<crate::protected::Login>,
+    page: std::cell::Cell<usize>,
+    visible: std::cell::Cell<bool>,
 }
 pub(crate) struct Presenter {
     endpoint: Option<u32>,
@@ -240,13 +236,6 @@ impl Presenter {
                     .as_ref()
                     .is_none_or(|question| question.correlation != correlation)
                 {
-                    let username = TextFieldInteractionState::new();
-                    let password = TextFieldInteractionState::new();
-                    if let Some(admin) = offer.administrator {
-                        username.set_value(admin.username);
-                        username.set_focused(admin.username.is_empty());
-                        password.set_focused(!admin.username.is_empty());
-                    }
                     self.question = Some(Question {
                         bytes: bytes[..length].to_vec(),
                         correlation,
@@ -254,8 +243,11 @@ impl Presenter {
                         submit_hint: None,
                         selected: None,
                         scroll: ScrollState::new(),
-                        username,
-                        password,
+                        login: offer
+                            .administrator
+                            .map(|a| crate::protected::Login::new(a.username)),
+                        page: std::cell::Cell::new(0),
+                        visible: std::cell::Cell::new(false),
                     });
                     self.owner
                         .as_ref()
@@ -290,46 +282,8 @@ impl Presenter {
     fn content(&self) -> Option<ContentArea<VStack>> {
         let question = self.question.as_ref()?;
         let offer = question::decode(&question.bytes).unwrap();
-        if let Some(admin) = offer.administrator {
-            let username = question.username.clone();
-            let password = question.password.clone();
-            return Some(ContentArea::pane(
-                VStack::new()
-                    .gap(StackGap::Large)
-                    .child(Text::styled(
-                        "Administrator authentication",
-                        TextRole::TitleMedium,
-                    ))
-                    .child(Text::body(admin.description.to_owned()))
-                    .child(
-                        Text::body(format!("Application: {}", offer.offer.package))
-                            .tone(TextTone::Secondary),
-                    )
-                    .child(
-                        TextField::with_interaction(question.username.clone())
-                            .placeholder("Administrator account")
-                            .on_submit(move || {
-                                if !username.value().trim().is_empty() {
-                                    username.set_focused(false);
-                                    password.set_focused(true);
-                                }
-                            }),
-                    )
-                    .child(
-                        TextField::with_interaction(question.password.clone())
-                            .placeholder("Password")
-                            .secure(true),
-                    )
-                    .child(Text::body(if !question.armed {
-                        "Waiting for protected display and released keys…"
-                    } else if let Some(hint) = question.submit_hint {
-                        hint
-                    } else if question.username.is_focused() {
-                        "Enter moves to the password. Escape cancels."
-                    } else {
-                        "Enter authenticates. Escape cancels."
-                    })),
-            ));
+        if offer.administrator.is_some() {
+            return None;
         }
         let mut text = String::new();
         offer.write_text(&mut text).unwrap();
@@ -360,6 +314,47 @@ impl Presenter {
                 )
                 .child(Text::body(status)),
         ))
+    }
+    pub fn login_active(&self) -> bool {
+        self.question.as_ref().is_some_and(|q| q.login.is_some())
+    }
+    pub fn paint_login(
+        &self,
+        pane: &Rc<Pane>,
+        bounds: Rect,
+        context: &mut viewkit::view::PaintContext<'_>,
+    ) -> bool {
+        if let Some(question) = &self.question {
+            if let Some(login) = &question.login {
+                if let Some(owner) = &self.owner {
+                    if !Rc::ptr_eq(pane, &owner.pane) {
+                        return false;
+                    }
+                    let offer = question::decode(&question.bytes).unwrap();
+                    let description = offer.administrator.unwrap().description;
+                    let prompt = if !question.armed {
+                        "Waiting for protected input...".to_owned()
+                    } else if login.editing_name {
+                        format!("Administrator: {}_", login.name)
+                    } else {
+                        format!("Password for {}: _", login.name)
+                    };
+                    let hint = question
+                        .submit_hint
+                        .unwrap_or("Tab: change account   Ctrl+C: cancel");
+                    question.visible.set(owner.pane.view.paint_protected(
+                        bounds,
+                        context,
+                        &format!("{}   [{}]", description, offer.offer.package),
+                        &prompt,
+                        hint,
+                        &question.page,
+                    ));
+                }
+                return true;
+            }
+        }
+        false
     }
     pub fn paint(&self, bounds: Rect, context: &mut viewkit::view::PaintContext<'_>) -> bool {
         let Some(content) = self.content() else {
@@ -396,66 +391,90 @@ impl Presenter {
                 event,
                 ViewEvent::KeyPressed { .. }
                     | ViewEvent::KeyReleased { .. }
+                    | ViewEvent::Backspace
                     | ViewEvent::TextInput { .. }
             ) {
                 return true;
             }
         }
-        if self.question.is_none() {
+        let Some(question) = self.question.as_mut() else {
             return false;
-        }
-        if matches!(event, ViewEvent::KeyPressed { .. } | ViewEvent::TextInput { .. }) {
-            self.question.as_mut().unwrap().submit_hint = None;
-        }
-        // Account Enter may move focus during dispatch. It must never also
-        // authenticate, even if the key repeats before release.
-        let question = self.question.as_ref().unwrap();
-        let editing_name = question.username.is_focused();
-        let previous = editing_name.then(|| question.username.value());
-        if let Some(content) = self.content() {
-            content.handle_event(bounds, event, context);
-        }
-        if previous.is_some_and(|name| name != question.username.value()) {
-            question.password.clear();
-            context.request_redraw_in(bounds);
-        }
-        if question::decode(&self.question.as_ref().unwrap().bytes)
-            .unwrap()
-            .administrator
-            .is_some()
-        {
+        };
+        if let Some(login) = &mut question.login {
             if let ViewEvent::KeyPressed { key, modifiers } = event {
-                if *key == Key::Escape || (*key == Key::Tab && modifiers.shortcut()) {
-                    self.withdraw();
+                if *key == Key::Escape
+                    || (*key == Key::Tab && modifiers.shortcut())
+                    || (modifiers.control() && matches!(key, Key::Character('c' | 'C')))
+                {
+                    self.release_after_decision = Some(*key);
+                    let correlation = question.correlation;
+                    let _ = self.command(correlation, wire::Action::Dismissed);
+                    self.clear_question();
                     return true;
                 }
+                if matches!(key, Key::PageUp | Key::PageDown) {
+                    question.page.set(if *key == Key::PageUp {
+                        question.page.get().saturating_sub(1)
+                    } else {
+                        question.page.get().saturating_add(1)
+                    });
+                    return true;
+                }
+            }
+            if !question.armed {
+                return true;
+            }
+            match event {
+                ViewEvent::TextInput { text } => {
+                    if !question.visible.get() {
+                        return true;
+                    }
+                    if !login.insert(text) {
+                        question.submit_hint =
+                            Some("Invalid input or line too long. Ctrl+U: clear");
+                    }
+                    return true;
+                }
+                ViewEvent::Backspace => {
+                    login.backspace();
+                    question.submit_hint = None;
+                    return true;
+                }
+                ViewEvent::KeyPressed {
+                    key: Key::Character('u' | 'U'),
+                    modifiers,
+                } if modifiers.control() => {
+                    login.clear_line();
+                    question.submit_hint = None;
+                    return true;
+                }
+                ViewEvent::KeyPressed { key: Key::Tab, .. } => {
+                    login.change_field();
+                    question.submit_hint = None;
+                    return true;
+                }
+                _ => {}
+            }
+            if let ViewEvent::KeyPressed { key, modifiers } = event {
                 if *key == Key::Enter
+                    && question.visible.get()
                     && !modifiers.shift()
                     && !modifiers.control()
                     && !modifiers.alt()
                     && !modifiers.super_key()
-                    && self.question.as_ref().unwrap().armed
                 {
-                    let question = self.question.as_ref().unwrap();
-                    if editing_name {
+                    if login.editing_name {
+                        login.change_field();
+                        question.submit_hint = None;
                         self.release_after_decision = Some(*key);
-                        context.request_redraw_in(bounds);
                         return true;
                     }
-                    let name = question.username.value();
-                    if name.trim().is_empty() {
-                        question.password.set_focused(false);
-                        question.username.set_focused(true);
-                        context.request_redraw_in(bounds);
-                        return true;
-                    }
-                    let password = Zeroizing::new(question.password.value());
                     let mut bytes = Zeroizing::new([0; administrator::MAX_CREDENTIAL_BYTES]);
                     if let Ok(length) = administrator::encode_credentials(
                         administrator::Credentials {
                             correlation: question.correlation,
-                            name: &name,
-                            password: password.as_bytes(),
+                            name: &login.name,
+                            password: login.password(),
                         },
                         &mut bytes[..],
                     ) {
@@ -467,8 +486,9 @@ impl Presenter {
                             Err(reason) if retryable(reason) => {
                                 // Only a fresh physical key press can confirm a retry.
                                 self.release_after_decision = Some(*key);
-                                self.question.as_mut().unwrap().submit_hint =
-                                    Some("Release all keys, then press Enter again. Escape cancels.");
+                                self.question.as_mut().unwrap().submit_hint = Some(
+                                    "Release all keys, then press Enter again. Escape cancels.",
+                                );
                             }
                             _ => {
                                 let correlation = self.question.as_ref().unwrap().correlation;
@@ -487,6 +507,9 @@ impl Presenter {
                 }
             }
             return true;
+        }
+        if let Some(content) = self.content() {
+            content.handle_event(bounds, event, context);
         }
         if let ViewEvent::KeyPressed { key, modifiers } = event {
             if *key == Key::Tab && modifiers.shortcut() {

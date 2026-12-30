@@ -7,6 +7,8 @@ mod model;
 #[cfg(target_os = "mochios")]
 mod native_launch;
 mod pending_input;
+#[cfg(target_os = "mochios")]
+mod protected;
 #[cfg(mochios_pty_launch_probe_310)]
 #[path = "../../../services/posix/tests/support/pty_launch_terminal_310.rs"]
 mod pty_launch_probe;

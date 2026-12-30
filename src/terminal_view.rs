@@ -58,6 +58,81 @@ impl TerminalView {
             notice: RefCell::new(None),
         }
     }
+    #[cfg(target_os = "mochios")]
+    pub(crate) fn paint_protected(
+        &self,
+        bounds: Rect,
+        c: &mut PaintContext<'_>,
+        description: &str,
+        prompt: &str,
+        hint: &str,
+        page: &Cell<usize>,
+    ) -> bool {
+        // Keep the terminal's original dimensions. Never write the prompt into
+        // the scrollback or give the VT parser control of its styling.
+        self.focused.set(false);
+        self.paint(bounds, c);
+        let grid = self.grid.get();
+        let settings = self.settings.borrow();
+        let theme = terminal_palette(&settings.palette, *c.theme);
+        let cursor = self.session.borrow().buffer.screen().cursor_position().0;
+        let rows = usize::from(grid.rows);
+        let cols = usize::from(grid.cols);
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        let mut width = 0;
+        for ch in description.chars() {
+            let cells = if ch.is_ascii() { 1 } else { 2 };
+            if width + cells > cols {
+                lines.push(std::mem::take(&mut line));
+                width = 0;
+            }
+            line.push(ch);
+            width += cells;
+        }
+        lines.push(line);
+        let capacity = rows.saturating_sub(2).max(1);
+        let pages = lines.len().div_ceil(capacity);
+        page.set(page.get().min(pages - 1));
+        let visible = &lines[page.get() * capacity..];
+        let count = visible.len().min(capacity);
+        let start = usize::from(cursor).min(rows.saturating_sub(count + 2));
+        let area = Rect::new(
+            grid.bounds.origin.x,
+            grid.bounds.origin.y + start as f32 * grid.height,
+            grid.bounds.size.width,
+            (rows - start) as f32 * grid.height,
+        );
+        Rectangle::new().color(RectangleColor::Custom(theme.surface.pane_background)).paint(area, c);
+        let mut draw = |row: usize, text: &str, color: Color| {
+            let rect = Rect::new(area.origin.x, area.origin.y + row as f32 * grid.height,
+                                 area.size.width, grid.height);
+            Text::styled(text, TextRole::Code).monospaced().font_size(settings.font_size)
+                .line_height(settings.font_size * 1.4).single_line(true).color(color).paint(rect, c);
+        };
+        let prompt_width: usize = prompt.chars().map(|ch| if ch.is_ascii() { 1 } else { 2 }).sum();
+        if rows < 3 || cols < 32 || prompt_width > cols {
+            draw(0, "Enlarge Terminal or press Esc", theme.colors.text_primary);
+            return false;
+        }
+        for (row, text) in visible.iter().take(count).enumerate() {
+            draw(row, text, theme.colors.text_primary);
+        }
+        draw(count, prompt, theme.colors.text_primary);
+        let footer = if pages > 1 {
+            format!("{}/{} PgUp/PgDn   {}", page.get() + 1, pages, hint)
+        } else {
+            hint.to_owned()
+        };
+        draw(count + 1, &footer, theme.colors.text_secondary);
+        let mut node = viewkit::accessibility::AccessibilityNode::new(
+            viewkit::accessibility::AccessibilityRole::TextField, area);
+        node.label = Some(format!("{description}. {prompt} {footer}"));
+        node.focusable = true;
+        node.focused = true;
+        c.record_accessibility(node);
+        true
+    }
     pub fn selected_text(&self) -> Option<String> {
         self.selection
             .borrow()

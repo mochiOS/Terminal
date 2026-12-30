@@ -9,6 +9,15 @@ Open Terminal from `mmake ui` for the Linux desktop preview. `mmake ui-check`
 builds the preview applications without starting the desktop. `mmake terminal`
 builds the native application.
 
+## Administrator commands
+
+For a command such as `sudo pkg list`, check the executable and arguments
+and look for **Protected input** in the Terminal status bar. Type the
+administrator password and press Enter. No characters or dots appear.
+Use Tab to change accounts, Ctrl+U to clear the line, and Ctrl+C or Escape
+to cancel. Page Up and Page Down navigate long requests. The protected
+prompt stays outside the PTY stream and scrollback.
+
 ## Everyday use
 
 - **+** beside the tabs starts the default profile. **▼** opens profiles and
